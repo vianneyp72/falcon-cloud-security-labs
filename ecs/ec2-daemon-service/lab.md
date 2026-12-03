@@ -261,13 +261,35 @@ Finally, in the Falcon console go to **Host setup and management** > **Host mana
 
 ### 7. Test a detection (optional)
 
-On any container instance (EC2 console > **Connect** > **Session Manager**, or SSH), run one script from CrowdStrike's detection container:
+On any container instance (EC2 console > **Connect** > **Session Manager**, or SSH), run one script from CrowdStrike's detection container. Pick which attack to simulate:
+
+<div data-choice-picker="detect"></div>
 
 ```bash
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh" #@choice=detect:rootkit
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Execution_via_Command-Line_Interface.sh" #@choice=detect:cli
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Collection_via_Automated_Collection.sh" #@choice=detect:collection
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh" #@choice=detect:dns
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh" #@choice=detect:creds
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Command_Control_via_Remote_Access.sh" #@choice=detect:revshell
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh" #@choice=detect:ransom
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh" #@choice=detect:webshell
 ```
 
-> **Look for:** In the Falcon console, **Next-Gen SIEM** > **Monitor and investigate** > **Detections**, a **Critical** detection with tactic **Defense Evasion via Rootkit** on that host, including container and image details.
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
+
+| Script | Detection name | Severity | What Falcon does |
+|---|---|---|---|
+| Rootkit | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `ExecutionLin` | High | Detects |
+| Collection | `CollectionLin` | High | Detects |
+| DNS exfiltration | `ExfilViaDNSRequest` | High | Detects |
+| Web shell | `LinWebshell` | High | Detects |
+| Credential dumping | `CredentialTheftLin` | High | Kills the process |
+| Reverse shell | `BashReverseShell` | High | Kills the process |
+| Ransomware | `LinProcRansomware` | High | Kills the process |
+
+> **Note:** Whether a script is only detected or also killed depends on the host's prevention policy. A killed script ends with exit code `137` and no output; that is the sensor working, not an error.
 
 ### 8. Clean up (optional)
 
@@ -679,17 +701,41 @@ aws ssm start-session --region {{REGION}} --target <INSTANCE_ID>
 
 > **Heads-up:** If the **Connect** button for Session Manager is greyed out, the instance role is missing `AmazonSSMManagedInstanceCore` (section 1, step 2). It can take a couple of minutes after attaching for the instance to show up.
 
-### Step 2: Trigger and confirm
+### Step 2: Pick an attack, trigger and confirm
 
-- [ ] In the shell, run one of CrowdStrike's detection scripts in a container:
+- [ ] Pick which attack to simulate:
+
+<div data-choice-picker="detect"></div>
+
+- [ ] In the shell, run that script in CrowdStrike's detection container:
 
 ```bash
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh" #@choice=detect:rootkit
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Execution_via_Command-Line_Interface.sh" #@choice=detect:cli
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Collection_via_Automated_Collection.sh" #@choice=detect:collection
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh" #@choice=detect:dns
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh" #@choice=detect:creds
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Command_Control_via_Remote_Access.sh" #@choice=detect:revshell
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh" #@choice=detect:ransom
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh" #@choice=detect:webshell
 ```
 
-- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host
+- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
 
-> **Look for:** A **Critical** detection with tactic **Defense Evasion via Rootkit**, carrying container and image details because the sensor saw the activity from the host.
+| Script | Detection name | Severity | What Falcon does |
+|---|---|---|---|
+| Rootkit | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `ExecutionLin` | High | Detects |
+| Collection | `CollectionLin` | High | Detects |
+| DNS exfiltration | `ExfilViaDNSRequest` | High | Detects |
+| Web shell | `LinWebshell` | High | Detects |
+| Credential dumping | `CredentialTheftLin` | High | Kills the process |
+| Reverse shell | `BashReverseShell` | High | Kills the process |
+| Ransomware | `LinProcRansomware` | High | Kills the process |
+
+> **Look for:** The detection name from the table on the instance you ran it from. A killed script ends with exit code `137` and no further output; that is the sensor working, not an error.
+
+> **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. If a script shows no detection, wait a few minutes and run it again.
 
 ---
 

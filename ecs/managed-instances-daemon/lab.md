@@ -318,15 +318,42 @@ aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection
   --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
 ```
 
+Pick which attack to simulate. The command below runs that script by overriding the task's command, so you can run it again with a different pick without registering anything new:
+
+<div data-choice-picker="detect"></div>
+
 Run it on your cluster, using your Managed Instances capacity provider and a subnet and security group from the cluster's VPC:
 
 ```bash
 aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test \
   --capacity-provider-strategy capacityProvider=<CAPACITY_PROVIDER_NAME>,weight=1 \
-  --network-configuration "awsvpcConfiguration={subnets=[<SUBNET_ID>],securityGroups=[<SECURITY_GROUP_ID>],assignPublicIp=ENABLED}"
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' \ #@choice=detect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' \ #@choice=detect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' \ #@choice=detect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
+  --network-configuration "awsvpcConfiguration={subnets=[<SUBNET_ID>],securityGroups=[<SECURITY_GROUP_ID>],assignPublicIp=DISABLED}"
 ```
 
-> **Look for:** In the Falcon console, **Next-Gen SIEM** > **Monitor and investigate** > **Detections**, a **Critical** detection with tactic **Defense Evasion via Rootkit** on the instance that ran the task, including container and image details.
+> **Heads-up:** Managed Instances tasks never get a public IP, so `assignPublicIp=ENABLED` fails with `Assign public IP is not supported for this launch type`. In a private subnet the task needs outbound internet (a NAT gateway) to pull the image from `quay.io`. Without one, copy `detection-container` into your ECR and use that image URI, with a task execution role that can pull from ECR.
+
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the instance that ran the task. A detection takes about a minute to appear.
+
+| Script | Detection name | Severity | What Falcon does |
+|---|---|---|---|
+| Rootkit | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `ExecutionLin` | High | Detects |
+| Collection | `CollectionLin` | High | Detects |
+| DNS exfiltration | `ExfilViaDNSRequest` | High | Detects |
+| Web shell | `LinWebshell` | High | Detects |
+| Credential dumping | `CredentialTheftLin` | High | Kills the process |
+| Reverse shell | `BashReverseShell` | High | Kills the process |
+| Ransomware | `LinProcRansomware` | High | Kills the process |
+
+> **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. If a script shows no detection, wait a few minutes and run it again. An instance that has only just started may not report yet.
 
 ### 8. Clean up (optional)
 
@@ -916,12 +943,30 @@ aws ecs register-task-definition --region {{REGION}} --family falcon-detection-t
 
 </details>
 
-### Step 2: Run the task and confirm
+### Step 2: Pick an attack and run the task
+
+> **How this works:** The task definition runs the rootkit script by default. Each run can replace that command, so you pick a different script without registering a new task definition. In the console that is the **Command override** field; in the CLI it is `--overrides`.
+
+Pick which attack to simulate. The table shows the script file for each, which is what goes in the console's command override as `bash /home/eval/bin/<script file>`:
+
+<div data-choice-picker="detect"></div>
+
+| Pick | Script file | Detection name | Severity | What Falcon does |
+|---|---|---|---|---|
+| Rootkit | `Defense_Evasion_via_Rootkit.sh` | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `Execution_via_Command-Line_Interface.sh` | `ExecutionLin` | High | Detects |
+| Collection | `Collection_via_Automated_Collection.sh` | `CollectionLin` | High | Detects |
+| DNS exfiltration | `Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh` | `ExfilViaDNSRequest` | High | Detects |
+| Web shell | `Webserver_Suspicious_Terminal_Spawn.sh` | `LinWebshell` | High | Detects |
+| Credential dumping | `Credential_Access_via_Credential_Dumping.sh` | `CredentialTheftLin` | High | Kills the process |
+| Reverse shell | `Command_Control_via_Remote_Access.sh` | `BashReverseShell` | High | Kills the process |
+| Ransomware | `Impact_via_Data_Encrypted_for_Impact.sh` | `LinProcRansomware` | High | Kills the process |
 
 - [ ] **Console:** Open your cluster → **Tasks** → **Run new task**
   - Task definition: `falcon-detection-test`
   - Compute options: **Capacity provider strategy** → your Managed Instances capacity provider
-  - Networking: default VPC and subnets, security group `default`, **Public IP** on
+  - Networking: default VPC and subnets, security group `default`, **Public IP** off
+  - Expand **Container overrides** → container `detection` → **Command override**: `bash /home/eval/bin/<script file from the table>`
   - Click **Create**
 
 <details>
@@ -930,14 +975,26 @@ aws ecs register-task-definition --region {{REGION}} --family falcon-detection-t
 ```bash
 aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test \
   --capacity-provider-strategy capacityProvider={{CLUSTER_NAME}}-mi,weight=1 \
-  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=ENABLED}"
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' \ #@choice=detect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' \ #@choice=detect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' \ #@choice=detect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
+  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=DISABLED}"
 ```
 
 </details>
 
-- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host
+> **Heads-up:** Managed Instances tasks never get a public IP, so **Public IP** must stay off (the CLI rejects `assignPublicIp=ENABLED`). In a private subnet the task needs outbound internet (a NAT gateway) to pull the image from `quay.io`. Without one, copy `detection-container` into your ECR and use that image URI, with a task execution role that can pull from ECR.
 
-> **Look for:** A **Critical** detection with tactic **Defense Evasion via Rootkit**, carrying container and image details because the sensor saw the activity from the instance. The task itself finishes and stops within seconds; that is normal.
+- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
+
+> **Look for:** The detection name from the table, on the instance that ran the task. The task itself finishes and stops within seconds; that is normal, and a killed script exits without finishing, which is the sensor working.
+
+> **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. If a script shows no detection, wait a few minutes and run it again. An instance that has only just started may not report yet.
 
 ---
 
