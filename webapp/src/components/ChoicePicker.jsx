@@ -54,6 +54,20 @@ export const CHOICES = {
     ],
     default: 'new',
   },
+  detect: {
+    label: 'Detection to trigger',
+    options: [
+      { id: 'rootkit', label: 'Rootkit' },
+      { id: 'cli', label: 'Suspicious CLI' },
+      { id: 'collection', label: 'Collection' },
+      { id: 'dns', label: 'DNS exfiltration' },
+      { id: 'creds', label: 'Credential dumping' },
+      { id: 'revshell', label: 'Reverse shell' },
+      { id: 'ransom', label: 'Ransomware' },
+      { id: 'webshell', label: 'Web shell' },
+    ],
+    default: 'rootkit',
+  },
   falconcloud: {
     label: 'Falcon cloud',
     options: [
