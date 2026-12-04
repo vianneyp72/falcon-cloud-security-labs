@@ -603,13 +603,17 @@ cd aws-cloudformation-falcon-sensor-ecs/falcon-sensor-ecs-ec2
 
 > **Why this matters:** Parameters are the template's inputs. Only three are required (cluster, CID, image path). The rest, such as `Tags`, `Cloud` (required for GovCloud), proxy settings, logging, and resource limits, have safe defaults.
 
+Set the grouping tags once; the Console field and the CLI command below both use this value:
+
+<div data-sensor-tags="SENSOR_TAGS:ecs-ec2-daemon"></div>
+
 - [ ] **Console:** Set the region selector (top right) to `{{REGION}}`, then navigate to **CloudFormation** → **Stacks** → **Create stack** → **With new resources (standard)**
   - Prepare template: **Choose an existing template**, Specify template: **Upload a template file** → **Choose file** → `falcon-ecs-ec2-daemon.yaml` → **Next**
   - Stack name: `falcon-ecs-ec2-daemon-{{CLUSTER_NAME}}`
   - ECSClusterName: `{{CLUSTER_NAME}}`
   - FalconCID: your CID with checksum
   - FalconImagePath: the full image path (run `echo $FALCON_IMAGE_PATH` and paste)
-  - Tags: `ecs-ec2-daemon` (groups the hosts in the Falcon console)
+  - Tags: the grouping tags from the box above (groups the hosts in the Falcon console)
   - Cloud (GovCloud only): `us-gov-1` or `us-gov-2`
   - Click **Next** twice, then **Submit**
 
@@ -627,7 +631,7 @@ aws cloudformation deploy \
     "FalconImagePath=$FALCON_IMAGE_PATH" \
     "Cloud=us-gov-1" \ #@choice=falconcloud:govcloud-1
     "Cloud=us-gov-2" \ #@choice=falconcloud:govcloud-2
-    "Tags=ecs-ec2-daemon"
+    "Tags=<SENSOR_TAGS:ecs-ec2-daemon>"
 ```
 
 </details>
@@ -666,7 +670,7 @@ aws ecs describe-services --cluster {{CLUSTER_NAME}} --services crowdstrike-falc
 ### Step 2: Verify in Falcon console
 
 - [ ] Navigate to **Falcon Console** > **Host setup and management** > **Host management** > **Manage endpoints**
-- [ ] Filter by **Grouping Tags** with `ecs-ec2-daemon`
+- [ ] Filter by **Grouping Tags** with the tags you set (`ecs-ec2-daemon` by default)
 - [ ] Both instances should appear within a few minutes
 
 ### Step 3: Troubleshooting

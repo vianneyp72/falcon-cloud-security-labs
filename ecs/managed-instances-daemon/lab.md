@@ -13,7 +13,8 @@ Deploy the Falcon sensor as an ECS **managed daemon** on a cluster where AWS lau
 >     - **Falcon Images Download** (Read)
 >     - **Sensor Download** (Read)
 > - CrowdStrike <span data-tip="Use the full Customer ID including the checksum suffix. The credentials tip below shows where to find it.">CID</span> (with checksum)
-> - **Quick Deploy:** an ECS cluster on <span data-tip="Run aws ecs describe-capacity-providers --cluster YOUR_CLUSTER and look for a provider with a managedInstancesProvider block. Only instances under those providers get the sensor. Instances need outbound TLS 443 to the Falcon cloud and to ECR.">Managed Instances capacity</span>, plus an <span data-tip="An IAM role ECS uses to pull the sensor from ECR and write logs. It needs the AmazonECSTaskExecutionRolePolicy managed policy, and the usual name is ecsTaskExecutionRole. Full Lab section 1 creates one.">execution role</span>
+> - **Quick Deploy:** an ECS cluster on <span data-tip="Run aws ecs describe-capacity-providers --cluster YOUR_CLUSTER and look for a provider with a managedInstancesProvider block. Only instances under those providers get the sensor. Instances need outbound TLS 443 to the Falcon cloud and to ECR.">Managed Instances capacity</span>
+> - **Quick Deploy:** an <span data-tip="An IAM role ECS uses to pull the sensor from ECR and write logs. It needs the AmazonECSTaskExecutionRolePolicy managed policy, and the usual name is ecsTaskExecutionRole. Full Lab section 1 creates one.">execution role</span>
 > - **Full Lab:** nothing else; the lab builds a <span data-tip="One small AWS-managed instance in your default VPC, launched by a sample web service. Section 8 deletes everything.">test cluster</span>
 
 > **Tip:** Where to find your Falcon credentials:
@@ -482,7 +483,7 @@ aws iam attach-role-policy --role-name ecsTaskExecutionRole --policy-arn arn:aws
 
 </details>
 
-> **Note:** If `ecsTaskExecutionRole` already exists in your account (many accounts have it), skip this step and reuse it. To check, open **IAM** → **Roles** and search `ecsTaskExecutionRole`.
+> **Note:** If `ecsTaskExecutionRole` already exists in your account (many accounts have it), skip this step and reuse it. To see whether it exists, open **IAM** → **Roles** and search `ecsTaskExecutionRole`.
 
 <details>
 <summary>Prefer a role dedicated to CrowdStrike?</summary>
@@ -816,6 +817,10 @@ echo $CAPACITY_PROVIDER_ARNS
 
 ### Step 4: Create the stack
 
+Set the grouping tags once; the Console field and the CLI command below both use this value:
+
+<div data-sensor-tags="SENSOR_TAGS:ecs-managed-daemon"></div>
+
 - [ ] **Console:** Set the region selector (top right) to `{{REGION}}`, then navigate to **CloudFormation** → **Stacks** → **Create stack** → **With new resources (standard)**
   - Prepare template: **Choose an existing template**, Specify template: **Upload a template file** → **Choose file** → `falcon-ecs-managed-daemon.yaml` → **Next**
   - Stack name: `falcon-ecs-managed-daemon-{{CLUSTER_NAME}}`
@@ -824,7 +829,7 @@ echo $CAPACITY_PROVIDER_ARNS
   - FalconImagePath: the full image path (run `echo $FALCON_IMAGE_PATH` and paste)
   - CapacityProviderArns: the ARN from step 2
   - ECSExecutionRoleArn: `arn:aws:iam::<AWS_ACCOUNT_ID>:role/ecsTaskExecutionRole`
-  - Tags: `ecs-managed-daemon` (groups the hosts in the Falcon console)
+  - Tags: the grouping tags from the box above (groups the hosts in the Falcon console)
   - Cloud (GovCloud only): `us-gov-1` or `us-gov-2`
   - Click **Next** twice, then **Submit**
 
@@ -844,7 +849,7 @@ aws cloudformation deploy \
     "ECSExecutionRoleArn=arn:aws:iam::<AWS_ACCOUNT_ID>:role/ecsTaskExecutionRole" \
     "Cloud=us-gov-1" \ #@choice=falconcloud:govcloud-1
     "Cloud=us-gov-2" \ #@choice=falconcloud:govcloud-2
-    "Tags=ecs-managed-daemon"
+    "Tags=<SENSOR_TAGS:ecs-managed-daemon>"
 ```
 
 </details>
@@ -903,7 +908,7 @@ aws ecs update-container-instances-state --cluster {{CLUSTER_NAME}} --region {{R
 ### Step 3: Verify in Falcon console
 
 - [ ] Navigate to **Falcon Console** > **Host setup and management** > **Host management** > **Manage endpoints**
-- [ ] Filter by **Grouping Tags** with `ecs-managed-daemon`
+- [ ] Filter by **Grouping Tags** with the tags you set (`ecs-managed-daemon` by default)
 - [ ] The instance should appear within a few minutes
 
 > **Why this matters:** Every time ECS replaces an instance (a stack update, a delete, or the automatic 14-day refresh), Falcon sees a **new host with a new AID** and the previous one goes offline. That is expected for Managed Instances; filter by your grouping tag, not by a specific host.
