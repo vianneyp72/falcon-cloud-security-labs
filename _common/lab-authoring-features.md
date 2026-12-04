@@ -212,6 +212,7 @@ Blank lines around the `## H2` inside `<summary>` are required, so it still rend
 | `argo` | `ui` (Argo CD UI), `cli` (Argo CD CLI) | `ui` |
 | `secrets` | `inline` (values in the Application), `k8s` (Kubernetes Secrets) | `inline` |
 | `falconcloud` | `commercial`, `govcloud-1`, `govcloud-2` | `commercial` |
+| `acrnet` | `public` (all networks), `firewall` (selected IPs), `private` (private endpoint) | `public` |
 | `ecrrepo` | `new`, `existing` | `new` |
 | `runfrom` | `local` (My terminal), `pipeline` (CI pipeline) | `local` |
 

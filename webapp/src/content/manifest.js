@@ -261,7 +261,17 @@ const LABS = [
   { id: 'kubernetes/helm-daemonset/aks-automatic', label: 'AKS Automatic', area: 'Kubernetes · Helm DaemonSet', md: 'kubernetes/helm-daemonset/aks-automatic/lab.md' },
   { id: 'kubernetes/helm-sidecar/aks-virtual-nodes', label: 'AKS Virtual Nodes', area: 'Kubernetes · Helm Sidecar', md: 'kubernetes/helm-sidecar/aks-virtual-nodes/lab.md' },
   { id: 'kubernetes/helm-daemonset/azure-arc', label: 'Azure Arc-enabled Kubernetes', area: 'Kubernetes · Helm DaemonSet', md: 'kubernetes/helm-daemonset/azure-arc/lab.md' },
-  { id: 'serverless-containers/azure-app-service', label: 'Azure App Service', area: 'Serverless Containers', md: 'serverless-containers/azure-app-service/lab.md' },
+  {
+    id: 'serverless-containers/azure-app-service', label: 'Azure App Service', area: 'Serverless Containers', md: 'serverless-containers/azure-app-service/lab.md',
+    variables: {
+      modes: ['lab'],
+      fields: [
+        { key: 'REGION',   label: 'Region',                       type: 'text', default: 'eastus' },
+        { key: 'ACR_NAME', label: 'Registry name (globally unique)', type: 'text', default: 'falconappsvclab0001' },
+        { key: 'APP_NAME', label: 'Web app name (globally unique)',  type: 'text', default: 'falcon-appsvc-lab-0001' },
+      ],
+    },
+  },
   { id: 'container-image-patching/azure-devops', label: 'Azure Pipelines', area: 'Container Image Patching', md: 'container-image-patching/azure-devops/lab.md' },
   { id: 'vms/linux/azure-vm-extension', label: 'Azure VM Extension', area: 'VMs · Linux', md: 'vms/linux/azure-vm-extension/lab.md' },
   { id: 'vms/windows/azure-vm-extension', label: 'Azure VM Extension', area: 'VMs · Windows', md: 'vms/windows/azure-vm-extension/lab.md' },

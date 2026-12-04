@@ -1726,6 +1726,122 @@ function buildAciEmbeddedDiagram(text) {
   return { nodes, edges }
 }
 
+// Azure App Service (Linux web app) — copied from buildAciEmbeddedDiagram, plus a managed identity
+// node (how the web app authenticates to ACR) and an optional private endpoint for a firewalled ACR.
+function buildAppServiceEmbeddedDiagram(text) {
+  const lbl = { fill: 'rgba(180,180,195,0.8)', fontSize: 10 }
+  const nodes = [
+    // Local Docker (patch) container
+    {
+      id: 'local-docker',
+      position: { x: 0, y: 0 },
+      data: { label: 'Local Docker (patch)', isContainer: true },
+      type: 'custom',
+      style: { width: 620, height: 280 },
+    },
+    {
+      id: 'sensor-image',
+      position: { x: 190, y: 40 },
+      data: { label: 'Falcon Container Image', sublabel: 'falconutil + sensor runtime' },
+      type: 'custom',
+      parentId: 'local-docker',
+      extent: 'parent',
+      style: { width: 230, height: 55 },
+    },
+    {
+      id: 'docker-pull',
+      position: { x: 20, y: 160 },
+      data: { label: 'docker pull', sublabel: 'app:latest (source)' },
+      type: 'custom',
+      parentId: 'local-docker',
+      extent: 'parent',
+      style: { width: 130, height: 55 },
+    },
+    {
+      id: 'falconutil',
+      position: { x: 200, y: 160 },
+      data: { label: 'falconutil patch-image', sublabel: 'app:latest → app:latest-falcon' },
+      type: 'custom',
+      parentId: 'local-docker',
+      extent: 'parent',
+      style: { width: 230, height: 55 },
+    },
+    {
+      id: 'docker-push',
+      position: { x: 470, y: 160 },
+      data: { label: 'docker push', sublabel: 'app:latest-falcon → ACR' },
+      type: 'custom',
+      parentId: 'local-docker',
+      extent: 'parent',
+      style: { width: 135, height: 55 },
+    },
+    // ACR
+    {
+      id: 'acr',
+      position: { x: 50, y: 380 },
+      data: {
+        label: 'Azure Container Registry (ACR)',
+        sublabel: 'app:latest | app:latest-falcon | falcon-container',
+        isContainer: true,
+      },
+      type: 'custom',
+      style: { width: 520, height: 70 },
+    },
+    // Optional private endpoint (firewalled ACR only)
+    {
+      id: 'private-endpoint',
+      position: { x: 650, y: 385 },
+      data: { label: 'Private endpoint (optional)', sublabel: 'firewalled ACR: VNet integration + image pull', isApi: true },
+      type: 'custom',
+      style: { width: 250, height: 60 },
+    },
+    // App Service web app
+    {
+      id: 'webapp',
+      position: { x: 50, y: 520 },
+      data: { label: 'Azure App Service (Linux web app)', sublabel: 'falcon-sensor + your app', isCloud: true },
+      type: 'custom',
+      style: { width: 270, height: 60 },
+    },
+    // Managed identity (how the web app authenticates to ACR)
+    {
+      id: 'identity',
+      position: { x: 380, y: 520 },
+      data: { label: 'Managed identity', sublabel: 'AcrPull role on the registry', isApi: true },
+      type: 'custom',
+      style: { width: 190, height: 60 },
+    },
+    // CrowdStrike cloud
+    {
+      id: 'cs-cloud',
+      position: { x: 70, y: 650 },
+      data: { label: 'CrowdStrike Cloud', sublabel: 'Telemetry & Detections', isDanger: true },
+      type: 'custom',
+      style: { width: 230, height: 60 },
+    },
+  ]
+
+  const edges = [
+    // docker pull → falconutil → docker push (horizontal pipeline)
+    { id: 'e-pull-patch', source: 'docker-pull', sourceHandle: 'right-source', target: 'falconutil', targetHandle: 'left-target', type: 'smoothstep', animated: true, style: { stroke: '#61C4C9', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: '#61C4C9' } },
+    { id: 'e-patch-push', source: 'falconutil', sourceHandle: 'right-source', target: 'docker-push', targetHandle: 'left-target', type: 'smoothstep', animated: true, style: { stroke: '#61C4C9', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: '#61C4C9' } },
+    // Sensor image feeds into falconutil
+    { id: 'e-sensor-patch', source: 'sensor-image', target: 'falconutil', label: 'sensor layers', type: 'smoothstep', animated: true, style: { stroke: '#a371f7', strokeWidth: 1.5 }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#a371f7' } },
+    // Push sends patched image down to ACR
+    { id: 'e-push-acr', source: 'docker-push', target: 'acr', label: 'push :latest-falcon', type: 'smoothstep', animated: true, style: { stroke: '#d29922', strokeWidth: 1.5 }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#d29922' } },
+    // ACR pulls to the web app
+    { id: 'e-acr-webapp', source: 'acr', target: 'webapp', label: 'pull :*-falcon', type: 'smoothstep', animated: true, style: { stroke: '#3fb950', strokeWidth: 1.5 }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#3fb950' } },
+    // Optional private link when the registry firewall is on
+    { id: 'e-acr-pe', source: 'acr', sourceHandle: 'right-source', target: 'private-endpoint', targetHandle: 'left-target', label: 'private link', type: 'smoothstep', style: { stroke: '#d29922', strokeWidth: 1.5, strokeDasharray: '4 3' }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#d29922' } },
+    // Web app authenticates to ACR as its managed identity
+    { id: 'e-webapp-identity', source: 'webapp', sourceHandle: 'right-source', target: 'identity', targetHandle: 'left-target', label: 'authenticates as', type: 'smoothstep', style: { stroke: '#a371f7', strokeWidth: 1.5, strokeDasharray: '4 3' }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#a371f7' } },
+    // Telemetry — the sensor in the web app reports to the CrowdStrike Cloud
+    { id: 'e-webapp-cloud', source: 'webapp', target: 'cs-cloud', label: 'TLS 443', type: 'smoothstep', animated: true, zIndex: 0, style: { stroke: '#f85149', strokeWidth: 1.5, strokeDasharray: '5 4' }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#f85149' } },
+  ]
+
+  return { nodes, edges }
+}
+
 function buildEcsFargateFalconutilDiagram(text) {
   const nodes = [
     // Terminal or CI runner with Docker
@@ -2237,6 +2353,9 @@ function buildDiagramFromContent(text) {
   if (text.includes('ECS FARGATE FALCON UTILITY') && text.includes('falconutil')) {
     return buildEcsFargateFalconutilDiagram(text)
   }
+  if (text.includes('Azure App Service') && text.includes('falconutil')) {
+    return buildAppServiceEmbeddedDiagram(text)
+  }
   if (text.includes('Azure Container Instances') && text.includes('falconutil')) {
     return buildAciEmbeddedDiagram(text)
   }
@@ -2677,6 +2796,7 @@ export function isAsciiDiagram(text) {
   if (text.includes('ECS FARGATE TERRAFORM MODULE') && text.includes('crowdstrike-falcon-init-container')) return true
   if (text.includes('ECS FARGATE TASK PATCHING') && text.includes('crowdstrike-falcon-init-container')) return true
   if (text.includes('ECS FARGATE FALCON UTILITY') && text.includes('falconutil')) return true
+  if (text.includes('Azure App Service') && text.includes('falconutil')) return true
   if (text.includes('Azure Container Instances') && text.includes('falconutil')) return true
   if (text.includes('GKE AUTOPILOT — FALCON PLATFORM') && text.includes('AllowlistSynchronizer')) return true
   if (text.includes('EKS HYBRID CLUSTER') && text.includes('Container Sensor Image')) return true

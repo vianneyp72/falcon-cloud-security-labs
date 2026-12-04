@@ -54,6 +54,15 @@ export const CHOICES = {
     ],
     default: 'new',
   },
+  acrnet: {
+    label: 'Registry network access',
+    options: [
+      { id: 'public', label: 'Public (all networks)' },
+      { id: 'firewall', label: 'Firewall (selected IPs)' },
+      { id: 'private', label: 'Private endpoint' },
+    ],
+    default: 'public',
+  },
   falconcloud: {
     label: 'Falcon cloud',
     options: [
