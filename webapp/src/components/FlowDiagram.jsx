@@ -1842,6 +1842,101 @@ function buildAppServiceEmbeddedDiagram(text) {
   return { nodes, edges }
 }
 
+// Google Cloud Run (embedded sensor) — copied from buildAppServiceEmbeddedDiagram. The side node is
+// Workload Identity Federation (how a CI pipeline authenticates to Artifact Registry without a key).
+function buildCloudRunEmbeddedDiagram(text) {
+  const lbl = { fill: 'rgba(180,180,195,0.8)', fontSize: 10 }
+  const nodes = [
+    {
+      id: 'runner',
+      position: { x: 0, y: 0 },
+      data: { label: 'Your terminal or CI runner (Docker)', isContainer: true },
+      type: 'custom',
+      style: { width: 620, height: 280 },
+    },
+    {
+      id: 'sensor-image',
+      position: { x: 190, y: 40 },
+      data: { label: 'Falcon Container Image', sublabel: 'falconutil + sensor runtime' },
+      type: 'custom',
+      parentId: 'runner',
+      extent: 'parent',
+      style: { width: 230, height: 55 },
+    },
+    {
+      id: 'docker-pull',
+      position: { x: 20, y: 160 },
+      data: { label: 'docker pull', sublabel: 'app:1.0 (source)' },
+      type: 'custom',
+      parentId: 'runner',
+      extent: 'parent',
+      style: { width: 130, height: 55 },
+    },
+    {
+      id: 'falconutil',
+      position: { x: 200, y: 160 },
+      data: { label: 'falconutil patch-image', sublabel: 'app:1.0 → app:1.0-falcon (CLOUDRUN)' },
+      type: 'custom',
+      parentId: 'runner',
+      extent: 'parent',
+      style: { width: 230, height: 55 },
+    },
+    {
+      id: 'docker-push',
+      position: { x: 470, y: 160 },
+      data: { label: 'docker push', sublabel: 'app:1.0-falcon → GAR' },
+      type: 'custom',
+      parentId: 'runner',
+      extent: 'parent',
+      style: { width: 135, height: 55 },
+    },
+    {
+      id: 'gar',
+      position: { x: 50, y: 380 },
+      data: {
+        label: 'Google Artifact Registry',
+        sublabel: 'app:1.0 | app:1.0-falcon | falcon-container',
+        isContainer: true,
+      },
+      type: 'custom',
+      style: { width: 520, height: 70 },
+    },
+    {
+      id: 'wif',
+      position: { x: 720, y: 150 },
+      data: { label: 'Workload Identity Federation', sublabel: 'pipeline option: keyless sign-in to GAR', isApi: true },
+      type: 'custom',
+      style: { width: 250, height: 60 },
+    },
+    {
+      id: 'cloud-run',
+      position: { x: 150, y: 520 },
+      data: { label: 'Google Cloud Run (gen2)', sublabel: 'falcon-sensor + your app', isCloud: true },
+      type: 'custom',
+      style: { width: 320, height: 60 },
+    },
+    {
+      id: 'cs-cloud',
+      position: { x: 195, y: 650 },
+      data: { label: 'CrowdStrike Cloud', sublabel: 'Telemetry & Detections', isDanger: true },
+      type: 'custom',
+      style: { width: 230, height: 60 },
+    },
+  ]
+
+  const edges = [
+    { id: 'e-pull-patch', source: 'docker-pull', sourceHandle: 'right-source', target: 'falconutil', targetHandle: 'left-target', type: 'smoothstep', animated: true, style: { stroke: '#61C4C9', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: '#61C4C9' } },
+    { id: 'e-patch-push', source: 'falconutil', sourceHandle: 'right-source', target: 'docker-push', targetHandle: 'left-target', type: 'smoothstep', animated: true, style: { stroke: '#61C4C9', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: '#61C4C9' } },
+    { id: 'e-sensor-patch', source: 'sensor-image', target: 'falconutil', label: 'sensor layers', type: 'smoothstep', animated: true, style: { stroke: '#a371f7', strokeWidth: 1.5 }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#a371f7' } },
+    { id: 'e-push-gar', source: 'docker-push', target: 'gar', label: 'push :1.0-falcon', type: 'smoothstep', animated: true, style: { stroke: '#d29922', strokeWidth: 1.5 }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#d29922' } },
+    { id: 'e-gar-run', source: 'gar', target: 'cloud-run', label: 'Deploy :*-falcon only', type: 'smoothstep', animated: true, style: { stroke: '#3fb950', strokeWidth: 1.5 }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#3fb950' } },
+    { id: 'e-runner-wif', source: 'runner', sourceHandle: 'right-source', target: 'wif', targetHandle: 'left-target', label: 'OIDC token', type: 'smoothstep', style: { stroke: '#a371f7', strokeWidth: 1.5, strokeDasharray: '4 3' }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#a371f7' } },
+    { id: 'e-run-cloud', source: 'cloud-run', target: 'cs-cloud', label: 'TLS 443', type: 'smoothstep', animated: true, zIndex: 0, style: { stroke: '#f85149', strokeWidth: 1.5, strokeDasharray: '5 4' }, labelStyle: lbl, markerEnd: { type: 'arrowclosed', color: '#f85149' } },
+  ]
+
+  return { nodes, edges }
+}
+
 function buildEcsFargateFalconutilDiagram(text) {
   const nodes = [
     // Terminal or CI runner with Docker
@@ -2353,6 +2448,9 @@ function buildDiagramFromContent(text) {
   if (text.includes('ECS FARGATE FALCON UTILITY') && text.includes('falconutil')) {
     return buildEcsFargateFalconutilDiagram(text)
   }
+  if (text.includes('CLOUD RUN EMBEDDED SENSOR') && text.includes('falconutil')) {
+    return buildCloudRunEmbeddedDiagram(text)
+  }
   if (text.includes('Azure App Service') && text.includes('falconutil')) {
     return buildAppServiceEmbeddedDiagram(text)
   }
@@ -2796,6 +2894,7 @@ export function isAsciiDiagram(text) {
   if (text.includes('ECS FARGATE TERRAFORM MODULE') && text.includes('crowdstrike-falcon-init-container')) return true
   if (text.includes('ECS FARGATE TASK PATCHING') && text.includes('crowdstrike-falcon-init-container')) return true
   if (text.includes('ECS FARGATE FALCON UTILITY') && text.includes('falconutil')) return true
+  if (text.includes('CLOUD RUN EMBEDDED SENSOR') && text.includes('falconutil')) return true
   if (text.includes('Azure App Service') && text.includes('falconutil')) return true
   if (text.includes('Azure Container Instances') && text.includes('falconutil')) return true
   if (text.includes('GKE AUTOPILOT — FALCON PLATFORM') && text.includes('AllowlistSynchronizer')) return true

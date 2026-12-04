@@ -7,15 +7,19 @@ const GOV_TYPES = [
   { id: 'gov1', choice: 'govcloud-1', label: 'US-GOV-1' },
   { id: 'gov2', choice: 'govcloud-2', label: 'US-GOV-2' },
 ]
-const DEFAULTS = { kac: true, iar: true, proxy: false, logging: false, pacing: false, limits: false }
-
 // Reader-toggled options that add lines to a command (gate: `#@opt=<id>`). To add one, add an
 // entry here, list its id in the `data-deploy-options` attribute, and gate its lines in the lab.
+// Saved state and defaults are derived from this list, so this is the only place to edit.
 const EXTRAS = {
   logging: { label: 'Send sensor logs to CloudWatch', hint: 'Adds EnableLogging', short: 'logging' },
   pacing: { label: 'Slow the instance rollout', hint: 'Edit the drain percent and bake time in the command', short: 'rollout pacing' },
   limits: { label: 'Cap sensor CPU and memory', hint: 'Edit the limits in the command', short: 'resource limits' },
+  warm: { label: 'Keep one instance warm', hint: 'Adds --min-instances=1; it bills while idle', short: 'warm instance' },
+  appname: { label: 'Group containers under one app name', hint: 'Edit APP_NAME in the command', short: 'app name' },
+  iouring: { label: 'My app uses io_uring', hint: 'Sets __CS_ENABLE_IO_URING_SYSCALLS', short: 'io_uring' },
 }
+const EXTRA_IDS = Object.keys(EXTRAS)
+const DEFAULTS = { kac: true, iar: true, proxy: false, ...Object.fromEntries(EXTRA_IDS.map(k => [k, false])) }
 const DEFAULT_SECTIONS = ['cloud', 'components', 'proxy']
 
 function load() {
@@ -26,9 +30,7 @@ function load() {
         kac: saved.kac !== false,
         iar: saved.iar !== false,
         proxy: saved.proxy === true,
-        logging: saved.logging === true,
-        pacing: saved.pacing === true,
-        limits: saved.limits === true,
+        ...Object.fromEntries(EXTRA_IDS.map(k => [k, saved[k] === true])),
       }
     }
   } catch {}
@@ -65,7 +67,7 @@ export function useDeployOptions() {
 }
 
 // kind 'region' gates: commercial | gov | gov1 | gov2
-// kind 'opt' gates:    kac | nokac | iar | noiar | proxy | logging | pacing | limits
+// kind 'opt' gates:    kac | nokac | iar | noiar | proxy | any id in EXTRAS
 export function markerMatches(kind, gate, state) {
   const { cloud, gov, kac, iar } = state
   const active = kind === 'region'

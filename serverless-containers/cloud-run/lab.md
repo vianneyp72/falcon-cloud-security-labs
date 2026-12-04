@@ -1,141 +1,93 @@
-# Falcon Sensor on Google Cloud Run — GitHub Actions + Artifact Registry Pipeline
+# Falcon Sensor on Google Cloud Run — Image-Embedded (falconutil patch-image)
 
-> **Performance note:** Patching adds ~2.5 seconds of cold start latency per instance (sensor initialization before your app starts). Image size grows by ~60MB (the sensor rootfs). Once running, there is no per-request overhead. Set minimum instances to 1 in production to avoid cold starts on first request.
+Embed the CrowdStrike Falcon Container Sensor into your application image with `falconutil patch-image`, push it to Artifact Registry, and deploy it to Cloud Run. Patch from your own terminal, or from a GitHub Actions pipeline.
+
+> **Note:** Patching adds the sensor to your image and some start-up time to each cold start, because the sensor initializes before your app. Setting minimum instances to 1 avoids cold starts on the first request but bills while idle.
 
 > **Prerequisites:**
 >
-> - GCP project with <span data-tip="Artifact Registry, Cloud Run, and IAM APIs must be enabled.">required APIs enabled</span>
-> - GitHub repository with Actions enabled
-> - Docker Desktop running locally
-> - `gcloud` CLI <span data-tip="gcloud auth list should show your account.">authenticated</span>
-> - CrowdStrike API client with **Falcon Images Download: Read** and **Sensor Download: Read** scopes
-> - CrowdStrike <span data-tip="Use the full Customer ID including the checksum suffix. The credentials tip below shows where to find it.">CID</span> (with checksum)
-> - Cloud Run services on the <span data-tip="Patched images require the Second generation (gen2) execution environment.">gen2 execution environment</span>
+> - GCP project with <span data-tip="Billing must be enabled on the project for Artifact Registry and Cloud Run. Run gcloud auth list; it should show your account. The steps enable the APIs for you.">billing</span> and the `gcloud` CLI authenticated
+> - Docker <span data-tip="Runs falconutil locally. docker info should print server details, not an error; start Docker Desktop if it fails. The sensor pull script also needs jq and curl; jq --version should print a version.">installed and running</span>, plus `jq` and `curl`
+> - GCP permissions to deploy to Cloud Run
+>
+>   <details>
+>   <summary>Show required permissions</summary>
+>
+>   Owner, or grant these roles:
+>
+>   - `roles/serviceusage.serviceUsageAdmin`
+>   - `roles/artifactregistry.admin`
+>   - `roles/run.admin`
+>   - `roles/iam.serviceAccountUser`
+>   - `roles/logging.viewer`
+>   - `roles/iam.workloadIdentityPoolAdmin` (pipeline option only)
+>   - `roles/iam.serviceAccountAdmin` (pipeline option only)
+>   - `roles/browser` (pipeline option only)
+>
+>   </details>
+>
+> - CrowdStrike Falcon API credentials (Client ID + Secret)
+>   - <span data-tip="Only used once to copy the sensor image into your Artifact Registry.">Scopes to pull images</span>:
+>     - **Sensor Download** (Read)
+>     - **Falcon Images Download** (Read)
+> - CrowdStrike <span data-tip="Use the full Customer ID including the checksum suffix. The tip below shows where to find it.">CID</span> (with checksum)
+> - **Quick Deploy:** your <span data-tip="The patch reads your image from the same Artifact Registry repository the sensor is copied into. It must be built for linux/amd64 (an Apple Silicon arm64-only image fails to pull) and listen on the port you give Cloud Run, usually 8080.">app image in Artifact Registry</span>
+> - **Quick Deploy, pipeline option:** <span data-tip="Any CI works; the steps use GitHub Actions with Workload Identity Federation, so no keys are stored in the repository.">GitHub repository</span> with Actions enabled
+> - **Full Lab:** nothing else; the lab creates the repository, sample app, and service. Section 7 (optional) needs a GitHub repository
 
 > **Tip:** Where to find your Falcon credentials:
 >
 > - **CID (with checksum):** in the Falcon console, go to **Host setup and management** > **Deploy** > **Sensor downloads** and copy the **Customer ID** from the right panel. Direct link: [US-1](https://falcon.crowdstrike.com/sensor-downloads/all) | [US-2](https://falcon.us-2.crowdstrike.com/sensor-downloads/all) | [EU-1](https://falcon.eu-1.crowdstrike.com/sensor-downloads/all). On GovCloud, open the same page on your GovCloud console host.
 > - **API client:** go to **Support and resources** > **Client Management** > **API Clients** > **Create API client**. Copy the client secret right away; the console shows it only once.
 
+> **Warning:** The sensor is built into the image, so deploying Cloud Run from source code (a repository or buildpacks) and Cloud Run on Anthos are not supported. Deploy a patched container image.
+
+> **Warning:** **Is the service managed by Terraform or another IaC tool?** Its next apply goes back to the unpatched image and first generation, and the sensor disappears. Change the image and the execution environment in the source, and in Quick Deploy set **Run it from** to **CI pipeline**.
+
 ## Reference Docs
 
-| Source                                           | Link                                                                                     |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| CrowdStrike falconutil-action                    | https://github.com/CrowdStrike/falconutil-action                                         |
-| Deploy Falcon Container Sensor on Cloud Run      | https://docs.crowdstrike.com/r/en-US/iopiipqy/p6af9353                                   |
-| Deploy Falcon Container Sensor Embedded in Image | https://docs.crowdstrike.com/r/en-US/iopiipqy/k58f1a5e                                   |
-| GCP Artifact Registry Docker repos               | https://cloud.google.com/artifact-registry/docs/docker                                   |
-| GCP Workload Identity Federation for GitHub      | https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines |
-| GCP Cloud Run deployment                         | https://cloud.google.com/run/docs/deploying                                              |
+| Source | Link |
+| ------ | ---- |
+| Deploy Falcon Container Sensor for Linux on Google Cloud Run | https://docs.crowdstrike.com/r/en-US/iopiipqy/p6af9353 |
+| Deploy Falcon Container Sensor for Linux Embedded in a Container Image | https://docs.crowdstrike.com/r/en-US/iopiipqy/k58f1a5e |
+| falcon-container-sensor-pull script | https://github.com/CrowdStrike/falcon-scripts/tree/main/bash/containers/falcon-container-sensor-pull |
+| Cloud Run execution environments | https://docs.cloud.google.com/run/docs/configuring/execution-environments |
+| Artifact Registry Docker repositories | https://docs.cloud.google.com/artifact-registry/docs/docker |
+| Workload Identity Federation for GitHub Actions | https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines |
 
 ---
 
 ## Core Concepts
 
-Cloud Run is a fully managed serverless container platform — no host access, no kernel modules, no DaemonSets. The **only** way to deploy the Falcon sensor here is to embed it directly into the container image at build time using `falconutil patch-image`.
+Cloud Run is a serverless container platform: no host access, no kernel modules, no DaemonSets. The only way to run the Falcon sensor there is to build it into the container image with `falconutil patch-image`, then deploy that image.
 
-This lab builds a complete CI/CD pipeline:
+- **Patched image** — your app plus the sensor under `/opt/CrowdStrike`. The entrypoint becomes `falcon-entrypoint`, which starts the sensor and then your original command.
+- **Artifact Registry** — Google Cloud's private image registry. A **repository** holds images, and Cloud Run pulls the patched image from it.
+- **Second generation (gen2)** — the Cloud Run execution environment the sensor requires. If you leave a service's generation unspecified, Cloud Run picks one for you, so set it explicitly. Cloud Run jobs always use gen2.
+- **Workload Identity Federation** (pipeline option) — lets a GitHub Actions run act as a Google service account with a short-lived token, so no key file is stored anywhere.
 
-1. Developers push unpatched images to Google Artifact Registry (GAR)
-2. A security engineer triggers a GitHub Actions workflow
-3. The workflow pulls the unpatched image from GAR, patches it with the Falcon sensor, and pushes the result back to GAR with a `-falcon` tag suffix
-4. The patched image is deployed to Cloud Run with the sensor running alongside the application
-
-### Architecture
+Patched images get a `-falcon` suffix (`nginx:1.0` becomes `nginx:1.0-falcon`), and you deploy only the `-falcon` tag. The sensor image is copied into your own repository first, so patching never needs CrowdStrike registry access.
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                             GitHub Actions Runner                                     │
-│                                                                                      │
-│                        ┌──────────────────────────────────┐                          │
-│                        │  Falcon Container Sensor Image    │                          │
-│                        │  falcon-container:latest          │                          │
-│                        │  (contains falconutil binary +    │                          │
-│                        │   sensor runtime)                 │                          │
-│                        └────────────────┬─────────────────┘                          │
-│                                         │                                            │
-│                                         ▼                                            │
-│  ┌───────────────────┐   ┌──────────────────────────────┐   ┌───────────────────┐   │
-│  │ Auth to GCP (WIF) │──▶│     falconutil patch-image    │──▶│ Push patched      │   │
-│  │ + GAR Docker login │   │                              │   │ image to GAR      │   │
-│  └───────────────────┘   │  source: app:1.0             │   └───────────────────┘   │
-│          ▲                │  sensor: falcon-container     │            │              │
-│          │                │  target: app:1.0-falcon       │            │              │
-│          │                └──────────────────────────────┘            │              │
-└──────────┼───────────────────────────────────────────────────────────┼──────────────┘
-           │ Workload Identity Federation (OIDC)                       │
-           │                                                           ▼
-┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                       Google Artifact Registry (GAR)                                   │
-│                                                                                      │
-│  us-central1-docker.pkg.dev/<PROJECT>/falcon-lab/                                    │
-│  ├── nginx:1.0                  (unpatched, dev pushed)                              │
-│  ├── nginx:1.0-falcon           (patched by pipeline)                                │
-│  ├── python-flask:1.0                                                                │
-│  ├── python-flask:1.0-falcon                                                         │
-│  ├── go-api:1.0                                                                │
-│  ├── go-api:1.0-falcon                                                         │
-│  └── falcon-container:latest    (sensor image, pulled from CrowdStrike registry)     │
-└──────────────────────────────────────────────────────────────────────────────────────┘
-                                         │
-                                         ▼ Deploy :*-falcon only
-                             ┌───────────────────────┐
-                             │   Google Cloud Run     │
-                             │   (2nd gen execution)  │
-                             │                       │
-                             │   falcon-sensor +     │
-                             │   your application    │
-                             └───────────────────────┘
+CLOUD RUN EMBEDDED SENSOR — ARCHITECTURE
+Your terminal or CI runner (Docker)
+Falcon Container Image: falconutil + sensor runtime
+falconutil patch-image: app:1.0 -> app:1.0-falcon (CLOUDRUN)
+docker push app:1.0-falcon
+Google Artifact Registry: app:1.0 | app:1.0-falcon | falcon-container
+Google Cloud Run (gen2): falcon-sensor + your app
+CrowdStrike Cloud — Telemetry
 ```
 
-**Tagging convention:** Unpatched images keep their original tag (`:1.0`). Patched images get a `-falcon` suffix (`:1.0-falcon`). Only `-falcon` tagged images are approved for Cloud Run deployment.
-
-### How `falconutil patch-image` Works
-
-The Falcon Container sensor image ships with a utility binary called `falconutil`. When you run `falconutil patch-image`, it:
-
-1. **Pulls** your application image (the "source")
-2. **Injects** the Falcon sensor binaries and libraries as additional image layers
-3. **Rewrites** the container entrypoint so the sensor launches first via `/opt/CrowdStrike/rootfs/bin/falcon-entrypoint`, then hands off to your original entrypoint
-4. **Outputs** a new image (the "target") with the sensor embedded (~30-50MB larger)
-
-At runtime, the sensor process runs in user space alongside your application — no kernel access needed.
-
-### Key Parameters
-
-| Flag                 | Purpose                                                            |
-| -------------------- | ------------------------------------------------------------------ |
-| `--source-image-uri` | The unpatched application image to read from GAR                   |
-| `--target-image-uri` | Where to write the patched image (same GAR repo, `-falcon` suffix) |
-| `--falcon-image-uri` | The Falcon sensor image (contains `falconutil` + sensor binaries)  |
-| `--cid`              | Your CrowdStrike Customer ID with checksum                         |
-| `--cloud-service`    | Set to `CLOUDRUN` for Cloud Run metadata collection                |
-
-### The `-falcon` Suffix Convention
-
-```
-                      Dev pushes           Security pipeline patches
-                      ──────────           ──────────────────────────
-GAR tag timeline:     :1.0                 :1.0-falcon
-                      :1.1                 :1.1-falcon
-                      :2.0                 :2.0-falcon
-
-Deployment policy:    Only images with -falcon suffix may be deployed to Cloud Run
-```
-
-### Workload Identity Federation (WIF)
-
-Instead of storing a GCP service account key as a GitHub secret (long-lived credential, security risk), WIF lets GitHub Actions authenticate using OIDC:
-
-1. GitHub's OIDC provider issues a short-lived JWT to the workflow run
-2. GCP's Security Token Service exchanges it for a federated token
-3. The federated token impersonates a service account with specific permissions
-
-No secrets to rotate. Credentials are ephemeral and scoped to the workflow run.
-
-### Cloud Run 2nd-Gen Execution Environment
-
-The Falcon Container sensor **requires** Cloud Run's second-generation execution environment. Services default to first-gen, so you must explicitly set `--execution-environment gen2` when deploying.
+| Flag | Purpose |
+| ---- | ------- |
+| `--source-image-uri` | The unpatched app image to read |
+| `--target-image-uri` | Where to write the patched image (`-falcon` suffix) |
+| `--falcon-image-uri` | The Falcon sensor image (contains `falconutil` and the sensor) |
+| `--cid` | Your CID with checksum |
+| `--cloud-service` | `CLOUDRUN`, so the sensor reports Cloud Run metadata |
+| `--falconctl-opts` | Sensor options, such as `"--tags=..."` grouping tags |
+| `--image-pull-policy` | `IfNotPresent` patches from your local Docker cache |
 
 ---
 
@@ -143,1161 +95,1103 @@ The Falcon Container sensor **requires** Cloud Run's second-generation execution
 
 <div data-mode="guide">
 
-### 1. Create API credentials
+Steps 1 to 3 are one-time setup from your terminal. Then choose where patching runs:
 
-Create an API client in the Falcon console with **Falcon Images Download: Read** and **Sensor Download: Read** scopes.
+<div data-choice-picker="runfrom"></div>
 
-```bash
-export FALCON_CLIENT_ID=<your_client_id>
-export FALCON_CLIENT_SECRET=<your_client_secret>
-export FALCON_CID=<your_cid_with_checksum>
+### 1. Set your values
 
-export PROJECT_ID=$(gcloud config get-value project)
-export REGION=us-central1
-export GAR_BASE="${REGION}-docker.pkg.dev/${PROJECT_ID}/falcon-lab"
-```
+<div data-fill-fields="FALCON_CID:CID (with checksum),FALCON_CLIENT_ID:API client ID,FALCON_CLIENT_SECRET:API client secret,PROJECT_ID:GCP project ID,REGION:Region,REPO_NAME:Artifact Registry repository,SERVICE_NAME:Cloud Run service name,APP_IMAGE:App image (name:tag)" data-fill-derive="REGISTRY=<REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO_NAME>"></div>
 
-### 2. Pull Falcon sensor image into your registry
+The pull script reads the API client from the environment, never a flag, so the secret stays out of process lists and logs:
 
 ```bash
-export LATESTSENSOR=$(bash <(curl -Ls https://github.com/CrowdStrike/falcon-scripts/releases/latest/download/falcon-container-sensor-pull.sh) \
-  -t falcon-container --platform x86_64 | tail -1)
-
-docker tag $LATESTSENSOR ${GAR_BASE}/falcon-container:latest
-docker push ${GAR_BASE}/falcon-container:latest
+export FALCON_CLIENT_ID="<FALCON_CLIENT_ID>"
+export FALCON_CLIENT_SECRET="<FALCON_CLIENT_SECRET>"
 ```
 
-### 3. Patch your application image
+<div data-choice="runfrom:pipeline">
+
+> **Tip:** The secret is only used in this one-time setup from your terminal. The pipeline reads the sensor from your Artifact Registry, so it never needs the API client.
+
+</div>
+
+### 2. Prepare Artifact Registry
+
+Enable the APIs the guide uses:
+
+```bash
+gcloud services enable artifactregistry.googleapis.com run.googleapis.com --project=<PROJECT_ID>
+```
+
+<div data-choice="runfrom:pipeline">
+
+The pipeline option also needs the APIs Workload Identity Federation relies on:
+
+```bash
+gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com --project=<PROJECT_ID>
+```
+
+</div>
+
+Create the Docker repository (this skips it if it already exists):
+
+```bash
+gcloud artifacts repositories describe <REPO_NAME> --location=<REGION> --project=<PROJECT_ID> >/dev/null 2>&1 \
+  || gcloud artifacts repositories create <REPO_NAME> --repository-format=docker --location=<REGION> --project=<PROJECT_ID>
+```
+
+Log Docker in to Artifact Registry so it can push and pull:
+
+```bash
+gcloud auth configure-docker <REGION>-docker.pkg.dev --quiet
+```
+
+### 3. Copy the sensor image into Artifact Registry
+
+Pick the Falcon cloud your CID belongs to. `--platform x86_64` copies a single-architecture image, which is what Cloud Run runs. The script adds the image name itself, so the copy lands in `<REGISTRY>/falcon-container`:
+
+<div data-choice-picker="falconcloud"></div>
+
+<div data-choice="falconcloud:commercial">
+
+```bash
+curl -sSL https://raw.githubusercontent.com/CrowdStrike/falcon-scripts/refs/heads/main/bash/containers/falcon-container-sensor-pull/falcon-container-sensor-pull.sh | bash -s -- \
+  -t falcon-container --platform x86_64 --copy <REGISTRY>
+```
+
+</div>
+
+<div data-choice="falconcloud:govcloud-1">
+
+```bash
+curl -sSL https://raw.githubusercontent.com/CrowdStrike/falcon-scripts/refs/heads/main/bash/containers/falcon-container-sensor-pull/falcon-container-sensor-pull.sh | bash -s -- \
+  -t falcon-container --platform x86_64 --region us-gov-1 --copy <REGISTRY>
+```
+
+</div>
+
+<div data-choice="falconcloud:govcloud-2">
+
+```bash
+curl -sSL https://raw.githubusercontent.com/CrowdStrike/falcon-scripts/refs/heads/main/bash/containers/falcon-container-sensor-pull/falcon-container-sensor-pull.sh | bash -s -- \
+  -t falcon-container --platform x86_64 --region us-gov-2 --copy <REGISTRY>
+```
+
+</div>
+
+> **Verify:** The last line says `Image copied to: <REGISTRY>/falcon-container:<tag>`.
+
+`--copy` keeps the sensor's tag, which is not known in advance, so read it back and export it:
+
+```bash
+export CONTAINER_TAG=$(gcloud artifacts docker images list <REGISTRY>/falcon-container --include-tags --sort-by=~updateTime --limit=1 --format='value(tags[0])')
+echo "CONTAINER_TAG: $CONTAINER_TAG"
+```
+
+> **Verify:** `CONTAINER_TAG` prints a version such as `8.13.0-8303`. Empty output means the copy failed or the repository path is wrong; re-run the previous command and read its last lines. You can also take the tag from its `Image copied to:` line.
+
+<div data-choice="runfrom:local">
+
+### 4. Pull the sensor and your app image as amd64
+
+`falconutil` patches from your local Docker cache. The sensor copy in step 3 leaves a multi-architecture alias in your local Docker, so remove it and pull a concrete amd64 image. Otherwise the patch tries to re-resolve the image against the registry and fails to authenticate.
+
+```bash
+docker rmi <REGISTRY>/falcon-container:$CONTAINER_TAG 2>/dev/null
+docker pull --platform linux/amd64 <REGISTRY>/falcon-container:$CONTAINER_TAG
+```
+
+```bash
+docker pull --platform linux/amd64 <REGISTRY>/<APP_IMAGE>
+```
+
+### 5. Patch your application image
+
+`falconutil` runs inside the sensor container and reads and writes images through the mounted Docker socket. `--falconctl-opts` bakes in the sensor grouping tags.
+
+<div data-sensor-tags="SENSOR_TAGS:CloudRun"></div>
 
 ```bash
 docker run --user 0:0 \
-  -v ${HOME}/.docker/config.json:/root/.docker/config.json \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  --rm ${GAR_BASE}/falcon-container:latest \
+  --rm <REGISTRY>/falcon-container:$CONTAINER_TAG \
   falconutil patch-image \
-  --source-image-uri ${GAR_BASE}/<YOUR_IMAGE>:<TAG> \
-  --target-image-uri ${GAR_BASE}/<YOUR_IMAGE>:<TAG>-falcon \
-  --falcon-image-uri ${GAR_BASE}/falcon-container:latest \
-  --cid $FALCON_CID \
+  --source-image-uri <REGISTRY>/<APP_IMAGE> \
+  --target-image-uri <REGISTRY>/<APP_IMAGE>-falcon \
+  --falcon-image-uri <REGISTRY>/falcon-container:$CONTAINER_TAG \
+  --cid <FALCON_CID> \
   --image-pull-policy IfNotPresent \
+  --platform linux/amd64 \
+  --falconctl-opts "--tags=<SENSOR_TAGS:CloudRun>" \
   --cloud-service CLOUDRUN
-
-docker push ${GAR_BASE}/<YOUR_IMAGE>:<TAG>-falcon
 ```
 
-### 4. Deploy patched image to Cloud Run
+> **Verify:** The last line says `Successfully built image`.
 
-Navigate to **Cloud Run** > **Create Service**:
-- Container image URL: Click **Select** > **Artifact Registry** > select your `-falcon` tagged image
-- Service name: your service name
-- Region: `us-central1`
-- Authentication: **Allow unauthenticated invocations** (for testing)
-- Expand **Container, Networking, Security**:
-  - **Container** tab → Container port: `8080`
-  - **General** tab → Execution environment: **Second generation**
-- Click **Create**
+Confirm the entrypoint was rewritten:
 
-> `Second generation` execution environment is mandatory. Gen1 uses gVisor which blocks the syscalls the Falcon sensor needs.
+```bash
+docker image inspect --format '{{json .Config.Entrypoint}}' <REGISTRY>/<APP_IMAGE>-falcon
+```
 
-<details>
-<summary>CLI equivalent</summary>
+> **Verify:** It prints `["/opt/CrowdStrike/rootfs/bin/falcon-entrypoint"]`.
+
+> **Heads-up:** `--cloud-service` needs sensor 7.22 or later. On an older sensor, run `falconutil patch-image cloudrun` with the same flags except `--cloud-service`.
+
+### 6. Push the patched image
+
+Your Docker login from step 2 handles the push.
+
+```bash
+docker push <REGISTRY>/<APP_IMAGE>-falcon
+```
+
+</div>
+
+<div data-choice="runfrom:pipeline">
+
+### 4. Give the pipeline access
+
+The workflow signs in to Google Cloud with Workload Identity Federation, so no key file is stored in your repository. These steps use GitHub Actions; any CI follows the same flow. Enter your repository:
+
+<div data-fill-fields="GITHUB_REPO:GitHub repository (owner/name)"></div>
+
+Create a service account for the pipeline. A <span data-tip="A service account is a Google identity for software, not a person. The workflow acts as this account, so it needs only the permissions patching requires.">service account</span> is the identity the workflow acts as:
+
+```bash
+gcloud iam service-accounts create falcon-patch-pipeline --display-name="Falcon patch pipeline" --project=<PROJECT_ID>
+```
+
+Let it push and pull images in your repository. `roles/artifactregistry.writer` includes read, so one role covers the sensor, your app image, and the patched image:
+
+```bash
+gcloud artifacts repositories add-iam-policy-binding <REPO_NAME> --location=<REGION> --project=<PROJECT_ID> \
+  --member="serviceAccount:falcon-patch-pipeline@<PROJECT_ID>.iam.gserviceaccount.com" \
+  --role="roles/artifactregistry.writer"
+```
+
+Create the workload identity pool and a provider that trusts GitHub. The attribute condition limits it to your repository:
+
+```bash
+gcloud iam workload-identity-pools create github-pool --location=global --project=<PROJECT_ID> --display-name="GitHub Actions"
+```
+
+```bash
+gcloud iam workload-identity-pools providers create-oidc github --location=global --project=<PROJECT_ID> \
+  --workload-identity-pool=github-pool \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
+  --attribute-condition="assertion.repository=='<GITHUB_REPO>'"
+```
+
+Allow runs from your repository to act as the service account. This grants other identities permission to impersonate it, which is different from giving the account a role:
+
+```bash
+gcloud iam service-accounts add-iam-policy-binding falcon-patch-pipeline@<PROJECT_ID>.iam.gserviceaccount.com --project=<PROJECT_ID> \
+  --role="roles/iam.workloadIdentityUser" \
+  --member="principalSet://iam.googleapis.com/projects/$(gcloud projects describe <PROJECT_ID> --format='value(projectNumber)')/locations/global/workloadIdentityPools/github-pool/attribute.repository/<GITHUB_REPO>"
+```
+
+Print the provider name the workflow needs:
+
+```bash
+gcloud iam workload-identity-pools providers describe github --location=global --workload-identity-pool=github-pool --project=<PROJECT_ID> --format='value(name)'
+```
+
+In your repository, go to **Settings** > **Secrets and variables** > **Actions**. Under **Variables** add `WIF_PROVIDER` with that printed value and `WIF_SERVICE_ACCOUNT` with `falcon-patch-pipeline@<PROJECT_ID>.iam.gserviceaccount.com`. Under **Secrets** add `FALCON_CID` with your CID including the checksum.
+
+> **Heads-up:** If a run fails with `unauthorized_client` or `The given credential is rejected by the attribute condition`, the repository in the provider condition does not match the one running the workflow. Check the `owner/name` spelling.
+
+### 5. Patch and push the image in the workflow
+
+The workflow pulls the sensor from your Artifact Registry (copied in step 3), patches your app image, and pushes the `-falcon` tag. Save this as `.github/workflows/falconutil-cloudrun.yml`, then commit and push it to your default branch:
+
+<div data-sensor-tags="SENSOR_TAGS:CloudRun"></div>
+
+```yaml
+name: falconutil-cloudrun
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  patch-and-push:
+    runs-on: ubuntu-latest
+    env:
+      REGISTRY: <REGISTRY>
+      APP_IMAGE: <APP_IMAGE>
+    steps:
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Log Docker in to Artifact Registry
+        run: gcloud auth configure-docker <REGION>-docker.pkg.dev --quiet
+      - name: Find the newest sensor tag
+        run: |
+          tag=$(gcloud artifacts docker images list $REGISTRY/falcon-container \
+            --include-tags --sort-by=~updateTime --limit=1 --format='value(tags[0])')
+          echo "SENSOR_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Pull the sensor and app images as amd64
+        run: |
+          docker pull --platform linux/amd64 $REGISTRY/falcon-container:$SENSOR_TAG
+          docker pull --platform linux/amd64 $REGISTRY/$APP_IMAGE
+      - name: Patch the application image
+        run: |
+          docker run --user 0:0 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            --rm $REGISTRY/falcon-container:$SENSOR_TAG \
+            falconutil patch-image \
+            --source-image-uri $REGISTRY/$APP_IMAGE \
+            --target-image-uri $REGISTRY/$APP_IMAGE-falcon \
+            --falcon-image-uri $REGISTRY/falcon-container:$SENSOR_TAG \
+            --cid ${{ secrets.FALCON_CID }} \
+            --image-pull-policy IfNotPresent \
+            --platform linux/amd64 \
+            --falconctl-opts "--tags=<SENSOR_TAGS:CloudRun>" \
+            --cloud-service CLOUDRUN
+      - name: Push the patched image
+        run: docker push $REGISTRY/$APP_IMAGE-falcon
+```
+
+> **Tip:** The workflow patches from the unpatched tag every run, so a new app build or a newer sensor is picked up by re-running it. Cloud Run pins the image by digest when it deploys, so deploy again (step 7) after each run to roll the new image out.
+
+### 6. Run the workflow
+
+In your repository open the **Actions** tab, select **falconutil-cloudrun**, then **Run workflow**.
+
+> **Heads-up:** If **Run workflow** is missing, the workflow file is not on your default branch yet.
+
+> **Verify:** The patch step ends with `Successfully built image` and the push step uploads the `-falcon` tag. Confirm it in the console under **Artifact Registry** > your repository.
+
+</div>
+
+### 7. Deploy the patched image to Cloud Run
+
+`--execution-environment=gen2` is required: the sensor does not run on first generation. `--no-allow-unauthenticated` keeps the service private, so only callers with a Google identity token can reach it. Cloud Run pulls from Artifact Registry in the same project with its Google-managed service agent, so no registry credentials are passed.
+
+> **Note:** Open **Additional settings** below for a warm instance, an app name, and `io_uring`. The command updates to match.
+
+<div data-deploy-options="warm,appname,iouring"></div>
 
 ```bash
 gcloud run deploy <SERVICE_NAME> \
-  --image=${GAR_BASE}/<YOUR_IMAGE>:<TAG>-falcon \
-  --platform=managed \
-  --region=$REGION \
-  --port=8080 \
+  --image=<REGISTRY>/<APP_IMAGE>-falcon \
+  --region=<REGION> --project=<PROJECT_ID> \
+  --port=<PORT:8080> \
   --execution-environment=gen2 \
-  --allow-unauthenticated
+  --min-instances=1 \ #@opt=warm
+  --set-env-vars=CS_APP_NAME=<APP_NAME> \ #@opt=appname
+  --set-env-vars=__CS_ENABLE_IO_URING_SYSCALLS=true \ #@opt=iouring
+  --no-allow-unauthenticated
 ```
+
+> **Warning:** On an existing service these flags overwrite its port and public access settings. Replace them with your service's current values if they differ. Second generation also needs at least 512 MiB of memory, so add `--memory=512Mi` if your service uses less.
+
+> **Heads-up:** If the deploy fails with `container failed to start and listen on the port`, the port does not match what your app listens on, or a container command replaced the Falcon entrypoint (see the table below).
+
+> **Heads-up:** If the deploy fails with `iam.serviceaccounts.actAs` and a service account named `<PROJECT_NUMBER>-compute`, the project has no Compute Engine default service account yet. Run `gcloud services enable compute.googleapis.com --project=<PROJECT_ID>` and retry.
+
+<details>
+<summary>Other parameters you can add</summary>
+
+| Setting | When to use it |
+| ------- | -------------- |
+| `--command` / `--args` | Your app needs a custom start command. Begin the command with `/opt/CrowdStrike/rootfs/bin/falcon-entrypoint` or the sensor will not start |
+| `--allow-unauthenticated` (in place of `--no-allow-unauthenticated`) | Public service for a demo. Your organization may block public services by policy |
 
 </details>
 
-### 5. Verify in Falcon console
+### 8. Verify
 
-Curl the service URL to trigger a cold start, then check **Host management** in the Falcon console for the new host.
+Call the service with an identity token to trigger a request, then read the service URL back:
 
 ```bash
-SERVICE_URL=$(gcloud run services describe <SERVICE_NAME> --region=$REGION --format='value(status.url)')
-curl -s $SERVICE_URL
+curl -s -H "Authorization: Bearer $(gcloud auth print-identity-token)" $(gcloud run services describe <SERVICE_NAME> --region=<REGION> --project=<PROJECT_ID> --format='value(status.url)')
 ```
+
+> **Verify:** The response is your app's output. A `403` means no token was accepted or your identity lacks `roles/run.invoker` on the service; grant the role. A `401` means the token is malformed, so run `gcloud auth login`. A `503` means the container did not answer; read the log below.
+
+Read the container log for the sensor starting before your app:
+
+```bash
+gcloud run services logs read <SERVICE_NAME> --region=<REGION> --project=<PROJECT_ID> --limit=50
+```
+
+> **Look for:** Sensor start-up lines first, then your app's own start-up output. A container that exits and fails its health check usually means the service is on first generation.
+
+Then confirm the sensor registered. In the **Falcon console**, go to **Cloud security** > **Assets** > **Kubernetes and containers inventory**, open **Pods**, and filter by **PodName** with your service name. Open the **Containers** count.
+
+> **Look for:** A container with a populated **Host ID**. The sensor registers within a couple of minutes of an instance starting. If nothing appears after a few minutes, send another request to start an instance.
+
+### 9. Roll back (optional)
+
+Cloud Run keeps every revision. Send all traffic back to the revision that ran before the patched one. List revisions to find it:
+
+```bash
+gcloud run revisions list --service=<SERVICE_NAME> --region=<REGION> --project=<PROJECT_ID>
+```
+
+> **Look for:** The newest revision is the first row. The one before the patched deploy is the row below it; copy its name for the next command.
+
+```bash
+gcloud run services update-traffic <SERVICE_NAME> --region=<REGION> --project=<PROJECT_ID> --to-revisions=<PREVIOUS_REVISION>=100
+```
+
+> **Note:** Rolling back does not delete the patched revision or the `-falcon` image. Traffic stays pinned to the revision you chose. To protect the service again, send traffic back to the newest revision:
+
+```bash
+gcloud run services update-traffic <SERVICE_NAME> --region=<REGION> --project=<PROJECT_ID> --to-latest
+```
+
+<div data-choice="runfrom:local">
+
+### 10. Upgrade the sensor later
+
+A patched image keeps the sensor version it was built with. To move to a newer sensor, repeat steps 3 to 7: copy the new sensor, patch your original image again, push, and deploy.
+
+</div>
+
+### 11. Clean up (optional)
+
+Deletes the service and the patched image. Run the service delete only if you created the service for this test; for an existing service, use step 9 to roll back instead.
+
+```bash
+gcloud run services delete <SERVICE_NAME> --region=<REGION> --project=<PROJECT_ID> --quiet
+```
+
+```bash
+gcloud artifacts docker images delete <REGISTRY>/<APP_IMAGE>-falcon --delete-tags --quiet
+```
+
+<div data-choice="runfrom:pipeline">
+
+Delete the pipeline identities, then the `falconutil-cloudrun` workflow file, the `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` variables, and the `FALCON_CID` secret from your repository:
+
+```bash
+gcloud iam workload-identity-pools delete github-pool --location=global --project=<PROJECT_ID> --quiet
+```
+
+```bash
+gcloud iam service-accounts delete falcon-patch-pipeline@<PROJECT_ID>.iam.gserviceaccount.com --project=<PROJECT_ID> --quiet
+```
+
+> **Note:** A deleted pool keeps its name for 30 days. To re-run sooner, use a different pool name, or restore it:
+
+```bash
+gcloud iam workload-identity-pools undelete github-pool --location=global --project=<PROJECT_ID>
+```
+
+</div>
+
+> **Note:** Host entries stay in the Falcon console for a while after the instances are gone. The Artifact Registry repository and the `falcon-container` sensor image stay.
 
 </div>
 
 <div data-mode="lab">
 
-## 1. Create GAR Repository & Push Sample Images
+## 1. Set Up Google Cloud and Artifact Registry
 
-### Step 1: Enable Required APIs
+> **What & Why:** Everything in this lab runs in one Google Cloud project, and the images live in one Artifact Registry repository. Cloud Run pulls the patched image from there.
 
-> **What & Why:** Artifact Registry and Cloud Run APIs must be enabled before you can create repos or deploy services. IAM is needed for Workload Identity Federation.
+> **Why this matters:** A Google Cloud **project** is the container for your resources and billing. APIs are off by default in a project, so a first command can fail with `API has not been used`. Step 2 turns on the ones this lab needs.
 
-- [ ] **Console:** Navigate to **APIs & Services** > **Enable APIs and Services** > Search and enable:
-  - Artifact Registry API
-  - Cloud Run Admin API
-  - IAM Service Account Credentials API
-  - Security Token Service API
+### Step 1: Sign in and choose your project
+
+<div data-lab-variables></div>
+
+- [ ] [Install the `gcloud` CLI](https://docs.cloud.google.com/sdk/docs/install) if you do not have it, then sign in:
+
+```bash
+gcloud auth login
+```
+
+- [ ] List your projects and note the project ID. If you have none, use the project picker at the top of the console to create one, then link billing:
+
+```bash
+gcloud projects list
+```
+
+- [ ] Enter your project ID in the Lab Variables panel above; every command and console value below reuses it. Then select the project:
+
+```bash
+gcloud config set project {{GCP_PROJECT_ID}}
+```
+
+> **Heads-up:** The project needs billing enabled before Artifact Registry and Cloud Run work. If a command says billing is not enabled, link a billing account in **Billing** in the console.
+
+> **Verify:** `gcloud config get-value project` prints your project ID.
+
+### Step 2: Enable the APIs
+
+- [ ] **Console:** Navigate to **APIs & Services** → **Enable APIs and services** → search for and enable **Artifact Registry API** and **Cloud Run Admin API**
 
 <details>
 <summary>CLI equivalent</summary>
 
 ```bash
-export PROJECT_ID=$(gcloud config get-value project)
-
-gcloud services enable \
-  artifactregistry.googleapis.com \
-  run.googleapis.com \
-  iamcredentials.googleapis.com \
-  sts.googleapis.com \
-  --project $PROJECT_ID
+gcloud services enable artifactregistry.googleapis.com run.googleapis.com --project={{GCP_PROJECT_ID}}
 ```
 
 </details>
 
-### Step 2: Create an Artifact Registry Docker Repository
+### Step 3: Create the Artifact Registry repository
 
-> **What & Why:** GAR organizes images in repositories. We'll create a single Docker repo called `falcon-lab` that holds all our images (app images + sensor image) under different paths.
+> **What & Why:** A repository is a private folder of images inside the registry. This one holds your app image, the Falcon sensor image, and the patched image.
 
-- [ ] **Console:** Navigate to **Artifact Registry** > **Repositories** > Click **Create Repository**
-  - Name: `falcon-lab`
+- [ ] **Console:** Navigate to **Artifact Registry** → **Repositories** → **Create repository**
+  - Name: `{{REPO_NAME}}`
   - Format: **Docker**
   - Mode: **Standard**
-  - Location type: **Region**
-  - Region: `us-central1`
-  - Encryption: **Google-managed encryption key**
-  - Immutable image tags: **Disabled** (we need to update the sensor `:latest`)
+  - Location type: **Region**, Region: `{{REGION}}`
   - Click **Create**
 
 <details>
 <summary>CLI equivalent</summary>
 
 ```bash
-export REGION=us-central1
-
-gcloud artifacts repositories create falcon-lab \
-  --repository-format=docker \
-  --location=$REGION \
-  --description="Falcon sensor patching lab - app images and sensor"
+gcloud artifacts repositories create {{REPO_NAME}} --repository-format=docker --location={{REGION}} --project={{GCP_PROJECT_ID}}
 ```
 
 </details>
 
-### Step 3: Build Sample Application Images
-
-> **What & Why:** We need realistic but minimal application images to represent what a dev team would push. These are the "unpatched" images the pipeline will process.
-
-- [ ] Set environment variables:
+- [ ] Log Docker in to Artifact Registry so it can push and pull:
 
 ```bash
-export PROJECT_ID=$(gcloud config get-value project)
-export REGION=us-central1
-export GAR_BASE="${REGION}-docker.pkg.dev/${PROJECT_ID}/falcon-lab"
+gcloud auth configure-docker {{REGION}}-docker.pkg.dev --quiet
 ```
 
-- [ ] Create and build sample images:
+> **Verify:** The output ends with `Docker configuration file updated`, or says the registry is already configured.
+
+---
+
+## 2. Push a Sample App Image
+
+> **What & Why:** This is the unpatched image a dev team would produce: working, but with no sensor. You patch it in section 4.
+
+> **Why this matters:** Cloud Run sends traffic to the port your container listens on, `8080` by default. The stock nginx image listens on `80`, so the sample changes it.
+
+### Step 1: Build the image
+
+- [ ] Create a working folder:
 
 ```bash
-# Create a temp directory for sample apps
-mkdir -p /tmp/falcon-lab-samples && cd /tmp/falcon-lab-samples
+mkdir -p falcon-cloudrun-sample && cd falcon-cloudrun-sample
+```
 
-# nginx - simple web server
-mkdir -p nginx && cat > nginx/Dockerfile <<'EOF'
+- [ ] Create a Dockerfile for a small nginx app that listens on 8080:
+
+```bash
+cat > Dockerfile <<'DOCKERFILE'
 FROM nginx:1.27-alpine
+RUN sed -i 's/80;/8080;/' /etc/nginx/conf.d/default.conf
 COPY index.html /usr/share/nginx/html/
 EXPOSE 8080
 CMD ["nginx", "-g", "daemon off;"]
-EOF
-echo "<h1>Falcon Lab - Nginx</h1>" > nginx/index.html
-
-# python-flask - simple API
-mkdir -p python-flask && cat > python-flask/Dockerfile <<'EOF'
-FROM python:3.12-slim
-RUN pip install flask gunicorn
-WORKDIR /app
-COPY app.py .
-EXPOSE 8080
-CMD ["gunicorn", "-b", "0.0.0.0:8080", "app:app"]
-EOF
-cat > python-flask/app.py <<'EOF'
-from flask import Flask
-app = Flask(__name__)
-
-@app.route("/")
-def hello():
-    return {"status": "ok", "service": "python-flask"}
-EOF
-
-# go-api - simple API (no external dependencies, uses Go stdlib)
-mkdir -p go-api && cat > go-api/Dockerfile <<'EOF'
-FROM golang:1.23-alpine AS builder
-WORKDIR /app
-COPY main.go .
-RUN CGO_ENABLED=0 go build -o server main.go
-
-FROM alpine:3.20
-COPY --from=builder /app/server /server
-EXPOSE 8080
-CMD ["/server"]
-EOF
-cat > go-api/main.go <<'EOF'
-package main
-
-import (
-	"encoding/json"
-	"net/http"
-)
-
-func main() {
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":  "ok",
-			"service": "go-api",
-		})
-	})
-	http.ListenAndServe(":8080", nil)
-}
-EOF
-
-# Build all three
-docker build --platform linux/amd64 -t ${GAR_BASE}/nginx:1.0 ./nginx/
-docker build --platform linux/amd64 -t ${GAR_BASE}/python-flask:1.0 ./python-flask/
-docker build --platform linux/amd64 -t ${GAR_BASE}/go-api:1.0 ./go-api/
+DOCKERFILE
 ```
 
-### Step 4: Push Unpatched Images to GAR
-
-> **What & Why:** Push the "raw" developer images to GAR. These represent what dev teams produce — functional but unprotected. The security pipeline will patch them next.
-
-- [ ] Authenticate Docker to GAR and push:
+- [ ] Create the page it serves:
 
 ```bash
-gcloud auth configure-docker ${REGION}-docker.pkg.dev --quiet
-
-docker push ${GAR_BASE}/nginx:1.0
-docker push ${GAR_BASE}/python-flask:1.0
-docker push ${GAR_BASE}/go-api:1.0
+echo "<h1>Falcon Lab - Cloud Run</h1>" > index.html
 ```
 
-- [ ] **Verify in Console:** Navigate to **Artifact Registry** > **falcon-lab** > Confirm `nginx`, `python-flask`, and `go-api` appear with the `:1.0` tag.
+- [ ] Build it as amd64, which is what Cloud Run runs:
+
+```bash
+docker build --platform linux/amd64 -t {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0 .
+```
+
+### Step 2: Push the image
+
+- [ ] Push it to your repository:
+
+```bash
+docker push {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0
+```
+
+- [ ] **Verify in Console:** Navigate to **Artifact Registry** → **Repositories** → `{{REPO_NAME}}` and confirm `nginx` with tag `1.0`.
 
 ---
 
-## 2. Pull Falcon Sensor Image into GAR
+## 3. Copy the Falcon Container Sensor into Artifact Registry
 
-### Step 1: Set CrowdStrike API Credentials
+> **What & Why:** `falconutil` ships inside the Falcon Container Sensor image. Copying it into your repository as single-arch amd64 gives you a concrete image to patch from, and keeps patching off CrowdStrike's registry.
 
-> **What & Why:** The pull script authenticates to CrowdStrike's private registry to download the sensor image. This image contains both the `falconutil` binary and the runtime sensor.
+### Step 1: Enter your Falcon credentials
 
-- [ ] Export your CrowdStrike credentials:
+- [ ] Enter your values (see the credentials tip near the top). Create the API client with the **Sensor Download** (Read) and **Falcon Images Download** (Read) scopes:
 
-```bash
-export FALCON_CLIENT_ID=<your_client_id>
-export FALCON_CLIENT_SECRET=<your_client_secret>
-```
+<div data-fill-fields="FALCON_CID:CID (with checksum),FALCON_CLIENT_ID:API client ID,FALCON_CLIENT_SECRET:API client secret"></div>
 
-### Step 2: Pull the Falcon Container Sensor Image
-
-> **What & Why:** CrowdStrike hosts sensor images in their own registry. The pull script handles authentication, registry selection, and downloads the correct architecture.
-
-- [ ] Run the official pull script:
+- [ ] Export the API client. It travels only through the environment, never a flag, and the secret field above is masked and never saved in your browser:
 
 ```bash
-export LATESTSENSOR=$(bash <(curl -Ls https://github.com/CrowdStrike/falcon-scripts/releases/latest/download/falcon-container-sensor-pull.sh) \
-  -t falcon-container \
-  --platform x86_64 | tail -1)
-
-echo "Pulled sensor image: $LATESTSENSOR"
+export FALCON_CLIENT_ID="<FALCON_CLIENT_ID>"
+export FALCON_CLIENT_SECRET="<FALCON_CLIENT_SECRET>"
 ```
 
-> **What to look for:** Output should show a Docker image URI like `registry.crowdstrike.com/falcon-container/us-1/release/falcon-sensor:7.xx.x-xxx.container.x86_64.Release.US-1`
+### Step 2: Copy the sensor
 
-### Step 3: Push Sensor Image to Your GAR
+- [ ] Pick the Falcon cloud your CID belongs to. `--platform x86_64` copies a single-architecture image, which is what Cloud Run runs:
 
-> **What & Why:** Store the sensor image in your own GAR so the GitHub Actions runner doesn't need CrowdStrike registry credentials at patch time. The `falconutil-action` will reference this copy.
+<div data-choice-picker="falconcloud"></div>
 
-- [ ] Tag and push:
+<div data-choice="falconcloud:commercial">
 
 ```bash
-docker tag $LATESTSENSOR ${GAR_BASE}/falcon-container:latest
-docker push ${GAR_BASE}/falcon-container:latest
+curl -sSL https://raw.githubusercontent.com/CrowdStrike/falcon-scripts/refs/heads/main/bash/containers/falcon-container-sensor-pull/falcon-container-sensor-pull.sh | bash -s -- \
+  -t falcon-container --platform x86_64 --copy {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}
 ```
 
-- [ ] **Verify in Console:** Navigate to **Artifact Registry** > **falcon-lab** > Confirm `falcon-container` with `:latest` tag exists.
+</div>
 
-### Step 4: Rebuild as amd64-Only Image
-
-> **What & Why:** The pulled sensor image is multi-arch. When patching locally on an Apple Silicon Mac, `falconutil` needs an explicit amd64 image since Docker would otherwise pull the arm64 variant. Re-pull with an explicit platform flag and push back to overwrite the manifest list with a plain amd64 image.
->
-> **Note:** This step is only needed when testing locally on a Mac (arm64). On GitHub Actions (`ubuntu-latest`), the runner is already amd64, so `docker pull` automatically resolves the multi-arch manifest to the correct variant without needing `--platform`.
-
-- [ ] Pull and push as amd64 only:
+<div data-choice="falconcloud:govcloud-1">
 
 ```bash
-docker pull --platform linux/amd64 ${GAR_BASE}/falcon-container:latest
-docker push ${GAR_BASE}/falcon-container:latest
+curl -sSL https://raw.githubusercontent.com/CrowdStrike/falcon-scripts/refs/heads/main/bash/containers/falcon-container-sensor-pull/falcon-container-sensor-pull.sh | bash -s -- \
+  -t falcon-container --platform x86_64 --region us-gov-1 --copy {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}
 ```
 
-- [ ] Confirm the architecture is set:
+</div>
+
+<div data-choice="falconcloud:govcloud-2">
 
 ```bash
-docker image inspect ${GAR_BASE}/falcon-container:latest | grep Architecture
+curl -sSL https://raw.githubusercontent.com/CrowdStrike/falcon-scripts/refs/heads/main/bash/containers/falcon-container-sensor-pull/falcon-container-sensor-pull.sh | bash -s -- \
+  -t falcon-container --platform x86_64 --region us-gov-2 --copy {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}
 ```
 
-> **Expected output:** `"Architecture": "amd64"`
+</div>
+
+> **Look for:** `Image copied to: .../falcon-container:<version>` on the last line.
+
+- [ ] Read back the tag. It is discovered at run time, so it is exported:
+
+```bash
+export CONTAINER_TAG=$(gcloud artifacts docker images list {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/falcon-container --include-tags --sort-by=~updateTime --limit=1 --format='value(tags[0])')
+echo "CONTAINER_TAG: $CONTAINER_TAG"
+```
+
+- [ ] **Verify in Console:** **Artifact Registry** → `{{REPO_NAME}}` shows `falcon-container` and `nginx`.
 
 ---
 
-## 3. Patch an Image Manually (Local Docker)
+## 4. Patch and Push the App Image
 
-### Step 1: Run `falconutil patch-image` Locally
+> **What & Why:** `falconutil patch-image` copies the sensor into your app image and rewrites the entrypoint so the sensor starts first. It runs on your local Docker, so there is no cloud console step.
 
-> **What & Why:** Before automating with GitHub Actions, run the patching locally so you understand exactly what the Action does. This builds muscle memory for debugging when the pipeline doesn't work as expected.
+### Step 1: Pull both images as amd64
 
-- [ ] Patch the nginx image:
+- [ ] Replace the multi-architecture alias that the sensor copy left in your local Docker with a concrete amd64 image:
 
 ```bash
-export FALCON_CID=<your_cid_with_checksum>
+docker rmi {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/falcon-container:$CONTAINER_TAG 2>/dev/null
+docker pull --platform linux/amd64 {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/falcon-container:$CONTAINER_TAG
+```
 
+- [ ] And of the app image:
+
+```bash
+docker pull --platform linux/amd64 {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0
+```
+
+> **Why this matters:** `--image-pull-policy IfNotPresent` only matches a single-arch local image. If Docker held a multi-arch index, `falconutil` would go back to the registry to resolve it, and fail on authentication.
+
+### Step 2: Run `falconutil patch-image`
+
+- [ ] Patch the sample image. `--cloud-service CLOUDRUN` tells the sensor to collect Cloud Run metadata:
+
+<div data-sensor-tags="SENSOR_TAGS:CloudRun"></div>
+
+```bash
 docker run --user 0:0 \
-  -v ${HOME}/.docker/config.json:/root/.docker/config.json \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  --rm ${GAR_BASE}/falcon-container:latest \
+  --rm {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/falcon-container:$CONTAINER_TAG \
   falconutil patch-image \
-  --source-image-uri ${GAR_BASE}/nginx:1.0 \
-  --target-image-uri ${GAR_BASE}/nginx:1.0-falcon \
-  --falcon-image-uri ${GAR_BASE}/falcon-container:latest \
-  --cid $FALCON_CID \
+  --source-image-uri {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0 \
+  --target-image-uri {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0-falcon \
+  --falcon-image-uri {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/falcon-container:$CONTAINER_TAG \
+  --cid <FALCON_CID> \
   --image-pull-policy IfNotPresent \
+  --platform linux/amd64 \
+  --falconctl-opts "--tags=<SENSOR_TAGS:CloudRun>" \
   --cloud-service CLOUDRUN
 ```
 
-> **What to look for:** Output should end with:
->
-> ```
-> Successfully patched image and saved to <target_image_uri>
-> ```
+> **Verify:** The output ends with `Successfully built image`.
 
-### Step 2: Verify the Patched Image
-
-> **What & Why:** Confirm the patched image exists locally, is larger than the original (sensor adds ~30-50MB), and has a modified entrypoint.
-
-- [ ] Compare image sizes:
+- [ ] Confirm the entrypoint was rewritten:
 
 ```bash
-docker images | grep "falcon-lab/nginx"
+docker image inspect --format 'Entrypoint={{json .Config.Entrypoint}}' {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0-falcon
 ```
 
-Expected output (sizes approximate):
+> **Verify:** It prints `["/opt/CrowdStrike/rootfs/bin/falcon-entrypoint"]`. Your original command moved into `Cmd`, and `falcon-entrypoint` runs it after the sensor starts.
 
-```
-<gar>/nginx   1.0-falcon   abc123   30 seconds ago   85MB
-<gar>/nginx   1.0          def456   5 minutes ago    45MB
-```
+> **Heads-up:** `--cloud-service` needs sensor 7.22 or later. On an older sensor, run `falconutil patch-image cloudrun` with the same flags except `--cloud-service`.
 
-- [ ] Inspect the entrypoint change:
+### Step 3: Push the patched image
+
+- [ ] Push it to your repository:
 
 ```bash
-# Original entrypoint
-docker inspect ${GAR_BASE}/nginx:1.0 --format '{{.Config.Entrypoint}}'
-
-# Patched entrypoint (should show Falcon wrapper)
-docker inspect ${GAR_BASE}/nginx:1.0-falcon --format '{{.Config.Entrypoint}}'
+docker push {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0-falcon
 ```
 
-> The patched image's entrypoint should reference `/opt/CrowdStrike/rootfs/bin/falcon-entrypoint`.
-
-### Step 3: Push the Patched Image
-
-- [ ] Push to GAR:
-
-```bash
-docker push ${GAR_BASE}/nginx:1.0-falcon
-```
-
-- [ ] **Verify in Console:** Navigate to **Artifact Registry** > **falcon-lab** > **nginx** > Confirm both `:1.0` and `:1.0-falcon` tags exist.
-
-> You now understand the full flow manually. Next, we'll automate this with GitHub Actions.
+- [ ] **Verify in Console:** **Artifact Registry** → `{{REPO_NAME}}` → `nginx` shows both `1.0` and `1.0-falcon`.
 
 ---
 
-## 4. Set Up Workload Identity Federation
+## 5. Deploy to Cloud Run
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│  WORKLOAD IDENTITY FEDERATION (WIF) — How GitHub Actions authenticates to GCP       │
-│  without storing any keys                                                           │
-│                                                                                     │
-│  ┌────────────┐       ┌────────────────┐       ┌────────────────┐                  │
-│  │ GitHub     │──────►│ WIF Pool +     │──────►│ Service Account │                  │
-│  │ Actions    │ OIDC  │ Provider       │ Trust │ github-actions- │                  │
-│  │ Runner     │ Token │ (Step 2 & 3)   │       │ falcon (Step 1) │                  │
-│  └────────────┘       └────────────────┘       └────────────────┘                  │
-│        │                      │                         │                           │
-│   Sends a short-lived    Validates the token       Gets a GCP access                │
-│   JWT: "I'm repo         and checks: "Is this      token with the SA's             │
-│   vianneyp72/cloud-run"  from a repo I trust?"     permissions (Step 4)            │
-│                                                                                     │
-│  Result: GitHub Actions can push/pull from Artifact Registry — zero stored keys     │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-```
+> **What & Why:** Cloud Run runs the patched image. The sensor starts first through the rewritten entrypoint, then launches your app.
 
-> **Plain-English Walkthrough (for beginners):**
->
-> Think of WIF like a hotel keycard system:
->
-> 1. **Service Account (Step 1)** — This is the "hotel room" with specific permissions (push/pull images). Nobody can get in without a valid keycard.
-> 2. **Workload Identity Pool (Step 2)** — This is the hotel's "front desk system." It says "I accept keycards issued by certain providers."
-> 3. **OIDC Provider (Step 3)** — This registers GitHub as a trusted keycard issuer. When a GitHub Actions workflow runs, GitHub gives it a short-lived ID token (like a digital passport) that says "I am repo X, running workflow Y."
-> 4. **IAM Binding (Step 4)** — This is the rule that says "If someone shows up with a valid keycard from GitHub AND they're from repo `vianneyp72/cloud-run`, give them access to the hotel room (service account)." This is the most confusing step — you're not granting roles TO the service account, you're telling GCP who is allowed to BECOME the service account.
-> 5. **Provider Resource Name (Step 5)** — This is the full address your GitHub workflow uses to say "I want to authenticate through this specific front desk." You'll paste it into GitHub as a variable.
->
-> **The big win:** No JSON key files, no secrets that can leak, no manual rotation. The token lives for ~60 seconds and is never stored anywhere.
+> **Why this matters:** Cloud Run pulls from Artifact Registry in the same project with its Google-managed service agent, so you pass no registry credentials. A service account is a Google identity for software, and the running service uses the Compute Engine default one unless you set another.
 
-### Step 1: Create a Service Account for GitHub Actions
+### Step 1: Create the service
 
-> **What & Why:** The GitHub Actions runner needs a GCP identity to pull/push images in GAR. This service account will be impersonated via WIF — the runner never holds a key.
-
-- [ ] **Console:** Navigate to **IAM & Admin** > **Service Accounts** > Click **Create Service Account**
-  - Name: `github-actions-falcon`
-  - ID: `github-actions-falcon`
-  - Description: `Used by GitHub Actions to patch container images in GAR`
-  - Click **Create and Continue**
-  - Grant role: **Artifact Registry Writer** (`roles/artifactregistry.writer`)
-  - Click **Continue** > **Done**
+- [ ] **Console:** Navigate to **Cloud Run** → **Services** → **Deploy container** → **Service**
+  - Container image URL: click **Select** → **Artifact Registry** → `{{REPO_NAME}}` → `nginx` → `1.0-falcon`
+  - Service name: `{{SERVICE_NAME}}`
+  - Region: `{{REGION}}`
+  - Authentication: **Require authentication**
+  - Expand **Containers, Networking, Security**, then on the **Containers** tab set Container port `8080` and **Execution environment** to **Second generation**
+  - Click **Create**
 
 <details>
 <summary>CLI equivalent</summary>
 
 ```bash
-gcloud iam service-accounts create github-actions-falcon \
-  --display-name="GitHub Actions - Falcon Patching" \
-  --description="Used by GitHub Actions to patch container images in GAR"
-
-gcloud projects add-iam-policy-binding $PROJECT_ID \
-  --member="serviceAccount:github-actions-falcon@${PROJECT_ID}.iam.gserviceaccount.com" \
-  --role="roles/artifactregistry.writer"
+gcloud run deploy {{SERVICE_NAME}} \
+  --image={{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0-falcon \
+  --region={{REGION}} --project={{GCP_PROJECT_ID}} \
+  --port=8080 \
+  --execution-environment=gen2 \
+  --no-allow-unauthenticated
 ```
 
 </details>
 
-### Step 2: Create a Workload Identity Pool
+> **Warning:** Second generation is required. A service can default to either generation, and on first generation the sensor exits immediately and the container fails its health check. Cloud Run jobs always use second generation.
 
-> **What & Why:** The pool is a container for external identity providers. It tells GCP "I trust tokens from these sources."
+> **Heads-up:** If you set a container command or args, start the command with `/opt/CrowdStrike/rootfs/bin/falcon-entrypoint`. A command you set replaces the patched entrypoint, so without it the sensor never starts.
 
-- [ ] **Console:** Navigate to **IAM & Admin** > **Workload Identity Federation** > Click **Create Pool**
-  - Name: `github-actions-pool`
-  - Pool ID: `github-actions-pool`
-  - Description: `Pool for GitHub Actions OIDC tokens`
-  - Click **Continue**
+> **Heads-up:** If the deploy fails with `iam.serviceaccounts.actAs` and a service account named `<PROJECT_NUMBER>-compute`, the project has no Compute Engine default service account yet. Enable the **Compute Engine API** under **APIs & Services** and retry, or run `gcloud services enable compute.googleapis.com --project={{GCP_PROJECT_ID}}`.
+
+---
+
+## 6. Verify
+
+> **What & Why:** Two independent checks: Cloud Run shows the service started with the patched image, and the Falcon console shows the sensor reached the cloud.
+
+### Step 1: Call the service
+
+- [ ] Request the service with your own identity token. The service requires authentication, so an anonymous request is rejected:
+
+```bash
+export SERVICE_URL=$(gcloud run services describe {{SERVICE_NAME}} --region={{REGION}} --project={{GCP_PROJECT_ID}} --format='value(status.url)')
+curl -s -H "Authorization: Bearer $(gcloud auth print-identity-token)" $SERVICE_URL
+```
+
+> **Verify:** It prints `<h1>Falcon Lab - Cloud Run</h1>`. A `403` means no token was accepted or your identity lacks `roles/run.invoker` on the service; grant the role. A `401` means the token is malformed, so run `gcloud auth login`. A `503` means the container did not answer; read the log in the next step.
+
+### Step 2: Read the container log
+
+- [ ] **Console:** Navigate to **Cloud Run** → **Services** → `{{SERVICE_NAME}}` → **Logs**
 
 <details>
 <summary>CLI equivalent</summary>
 
 ```bash
-gcloud iam workload-identity-pools create github-actions-pool \
-  --location="global" \
-  --display-name="GitHub Actions Pool" \
-  --description="Pool for GitHub Actions OIDC tokens"
+gcloud run services logs read {{SERVICE_NAME}} --region={{REGION}} --project={{GCP_PROJECT_ID}} --limit=50
 ```
 
 </details>
 
-### Step 3: Add a GitHub OIDC Provider to the Pool
+> **Look for:** Sensor start-up lines first, then nginx start-up lines. If the container exits and fails its health check, the service is on first generation: open the revision and check **Execution environment**.
 
-> **What & Why:** This connects GitHub's OIDC provider to your pool and maps the GitHub token claims into GCP attributes for access control.
+### Step 3: Confirm the sensor in Falcon
 
-- [ ] **Console:** In the pool you just created, click **Add Provider**
-  - Provider type: **OpenID Connect (OIDC)**
-  - Provider name: `github`
-  - Provider ID: `github`
-  - Issuer URL: `https://token.actions.githubusercontent.com`
-  - Audiences: **Default audience** (leave as-is)
-  - Click **Continue**
-  - Attribute mapping:
-    - `google.subject` = `assertion.sub`
-    - `attribute.repository` = `assertion.repository`
-    - `attribute.actor` = `assertion.actor`
-  - Attribute condition (restricts to your repo):
-    ```
-    assertion.repository == "<GITHUB_ORG>/<REPO_NAME>"
-    ```
+- [ ] In the **Falcon console**, go to **Cloud security** > **Assets** > **Kubernetes and containers inventory**, open **Pods**, and filter by **PodName** with `{{SERVICE_NAME}}`. Open the **Containers** count.
+
+> **Look for:** A container with a populated **Host ID**. The sensor registers within a couple of minutes of an instance starting. If nothing appears after a few minutes, send another request to start an instance.
+
+### Troubleshooting
+
+| Symptom | Likely cause | Check |
+|---------|--------------|-------|
+| Deploy fails with `container failed to start and listen on the port` | Port mismatch, or a command that replaced the Falcon entrypoint | `--port` matches the app; a custom command starts with `falcon-entrypoint` |
+| Revision starts, then exits and fails its health check | Service is on first generation | Open the revision in the console and check **Execution environment** is **Second generation** (section 5 Step 1) |
+| `401` from `curl` | Malformed or expired identity token | Run `gcloud auth login`, then retry |
+| `403` from `curl` | No token accepted, or your identity cannot invoke the service | Grant yourself `roles/run.invoker` on the service |
+| App runs but no container in Falcon | Egress to the Falcon cloud blocked, or the unpatched image is running | `docker image inspect` the deployed tag for the `falcon-entrypoint` entrypoint |
+
+---
+
+## 7. Automate Patching with a Pipeline (Optional)
+
+> **What & Why:** This section needs a GitHub repository with Actions enabled. Patching by hand does not scale. A GitHub Actions workflow runs the same `falconutil` command on every release. It signs in to Google Cloud without a key file by using Workload Identity Federation.
+
+> **Why this matters:** A key file for a service account is a long-lived password that can leak from a repository or a runner. With Workload Identity Federation, GitHub gives each workflow run a short-lived signed token, and Google Cloud trades it for access to one service account. Nothing is stored and there is nothing to rotate.
+
+### Step 1: Enable the APIs and create a service account
+
+- [ ] **Console:** Turn on the APIs Workload Identity Federation relies on. Navigate to **APIs & Services** → **Enable APIs and services** → search for and enable **Identity and Access Management (IAM) API**, **IAM Service Account Credentials API**, **Security Token Service API**, and **Cloud Resource Manager API**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com --project={{GCP_PROJECT_ID}}
+```
+
+</details>
+
+- [ ] Enter your repository:
+
+<div data-fill-fields="GITHUB_REPO:GitHub repository (owner/name)"></div>
+
+- [ ] **Console:** Navigate to **IAM & Admin** → **Service Accounts** → **Create service account**
+  - Name: `falcon-patch-pipeline`
+  - Click **Create and continue**, then **Done**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gcloud iam service-accounts create falcon-patch-pipeline --display-name="Falcon patch pipeline" --project={{GCP_PROJECT_ID}}
+```
+
+</details>
+
+### Step 2: Let it push and pull images
+
+> **Why this matters:** Roles can be granted on one repository instead of the whole project. That keeps the pipeline from touching anything except your images.
+
+- [ ] **Console:** Navigate to **Artifact Registry** → `{{REPO_NAME}}` → **Permissions** (side panel) → **Add principal**
+  - New principals: `falcon-patch-pipeline@{{GCP_PROJECT_ID}}.iam.gserviceaccount.com`
+  - Role: **Artifact Registry Writer**
   - Click **Save**
 
 <details>
 <summary>CLI equivalent</summary>
 
 ```bash
-export GITHUB_ORG=<your-github-org-or-username>
-export GITHUB_REPO=<your-repo-name>
+gcloud artifacts repositories add-iam-policy-binding {{REPO_NAME}} --location={{REGION}} --project={{GCP_PROJECT_ID}} \
+  --member="serviceAccount:falcon-patch-pipeline@{{GCP_PROJECT_ID}}.iam.gserviceaccount.com" \
+  --role="roles/artifactregistry.writer"
+```
 
-gcloud iam workload-identity-pools providers create-oidc github \
-  --location="global" \
-  --workload-identity-pool="github-actions-pool" \
-  --display-name="GitHub" \
+</details>
+
+### Step 3: Create the workload identity pool and GitHub provider
+
+- [ ] **Console:** Navigate to **IAM & Admin** → **Workload Identity Federation** → **Create pool**
+  - Name: `github-pool`
+  - Add a provider: **OpenID Connect (OIDC)**, name `github`, Issuer URL `https://token.actions.githubusercontent.com`
+  - Attribute mapping: `google.subject` = `assertion.sub`, `attribute.repository` = `assertion.repository`
+  - Attribute condition: `assertion.repository=='<GITHUB_REPO>'` (use your `owner/name` from the panel above)
+  - Click **Save**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gcloud iam workload-identity-pools create github-pool --location=global --project={{GCP_PROJECT_ID}} --display-name="GitHub Actions"
+```
+
+```bash
+gcloud iam workload-identity-pools providers create-oidc github --location=global --project={{GCP_PROJECT_ID}} \
+  --workload-identity-pool=github-pool \
   --issuer-uri="https://token.actions.githubusercontent.com" \
-  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.actor=assertion.actor" \
-  --attribute-condition="assertion.repository == '${GITHUB_ORG}/${GITHUB_REPO}'"
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
+  --attribute-condition="assertion.repository=='<GITHUB_REPO>'"
 ```
 
 </details>
 
-### Step 4: Allow the Provider to Impersonate the Service Account
+> **Why this matters:** The attribute condition is the lock. Without it, any GitHub repository could ask Google Cloud for a token from this pool.
 
-> **What & Why:** This IAM binding says "tokens from my GitHub repo (via the WIF pool) can act as this service account." Without it, authentication succeeds but authorization fails.
+### Step 4: Allow your repository to act as the service account
 
-- [ ] Export the project number (needed for the principal set reference):
+> **Why this matters:** This is the step people find confusing. You are not giving the service account a role. You are granting other identities (workflow runs from your repository) permission to become it, with the **Workload Identity User** role.
 
-```bash
-export PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
-```
-
-- [ ] **Console:**
-  1. Navigate to **IAM & Admin** > **Service Accounts**
-  2. Click the **github-actions-falcon** service account to open its details
-  3. Click the **Permissions** tab (not the IAM tab on the left — this is the tab _within_ the service account page)
-  4. Under **"Principals with access to this service account"**, click **Grant Access**
-  5. In the **"New principals"** field, paste:
-     ```
-     principalSet://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-actions-pool/attribute.repository/<GITHUB_ORG>/<REPO_NAME>
-     ```
-  6. Assign the role: **Workload Identity User** (`roles/iam.workloadIdentityUser`)
-  7. Click **Save**
-
-> **Note:** This is NOT the same as granting roles to the service account itself (which is what "Manage Access" on the IAM page does). You are granting _other identities_ (your WIF pool) permission to _impersonate_ this service account.
+- [ ] **Console:** Navigate to **IAM & Admin** → **Service Accounts** → `falcon-patch-pipeline` → **Principals with access** → **Grant access**
+  - New principals: `principalSet://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-pool/attribute.repository/<GITHUB_REPO>`. Find the project number under **Dashboard** > **Project info**; the CLI equivalent below looks it up for you
+  - Role: **Workload Identity User**
+  - Click **Save**
 
 <details>
 <summary>CLI equivalent</summary>
 
 ```bash
-export PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
-
-gcloud iam service-accounts add-iam-policy-binding \
-  github-actions-falcon@${PROJECT_ID}.iam.gserviceaccount.com \
+gcloud iam service-accounts add-iam-policy-binding falcon-patch-pipeline@{{GCP_PROJECT_ID}}.iam.gserviceaccount.com --project={{GCP_PROJECT_ID}} \
   --role="roles/iam.workloadIdentityUser" \
-  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-actions-pool/attribute.repository/${GITHUB_ORG}/${GITHUB_REPO}"
+  --member="principalSet://iam.googleapis.com/projects/$(gcloud projects describe {{GCP_PROJECT_ID}} --format='value(projectNumber)')/locations/global/workloadIdentityPools/github-pool/attribute.repository/<GITHUB_REPO>"
 ```
 
 </details>
 
-### Step 5: Note the WIF Provider Resource Name
-
-> **What & Why:** The GitHub Actions workflow needs the full provider resource name to request a token. Copy this now — you'll paste it into GitHub as a variable.
-
-- [ ] Get the provider resource name:
+- [ ] Print the provider name the workflow needs:
 
 ```bash
-export WIF_PROVIDER="projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-actions-pool/providers/github"
-echo $WIF_PROVIDER
+gcloud iam workload-identity-pools providers describe github --location=global --workload-identity-pool=github-pool --project={{GCP_PROJECT_ID}} --format='value(name)'
 ```
 
-> The format is: `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-actions-pool/providers/github`
+> **Verify:** It prints a path that starts with `projects/` and ends with `/providers/github`.
 
----
+### Step 5: Add the repository variables and secret
 
-## 5. Create the GitHub Actions Workflow
+- [ ] In your repository, go to **Settings** > **Secrets and variables** > **Actions**. Under **Variables** add `WIF_PROVIDER` (the value from the previous step) and `WIF_SERVICE_ACCOUNT` (`falcon-patch-pipeline@{{GCP_PROJECT_ID}}.iam.gserviceaccount.com`). Under **Secrets** add `FALCON_CID` with your CID including the checksum.
 
-### Step 1: Configure GitHub Repository Secrets & Variables
+> **Heads-up:** If a run fails with `unauthorized_client` or `The given credential is rejected by the attribute condition`, the repository in the provider condition does not match the one running the workflow. Check the `owner/name` spelling.
 
-> **What & Why:** The workflow needs CrowdStrike credentials for `falconutil` and GCP identifiers for WIF authentication. Secrets are encrypted; variables are plaintext config.
+### Step 6: Create the workflow
 
-- [ ] **GitHub:** Navigate to your repo > **Settings** > **Secrets and variables** > **Actions**
+- [ ] Save this as `.github/workflows/falconutil-cloudrun.yml`, then commit and push it to your default branch. It reads the newest sensor tag from your repository, patches the sample image, and pushes the `-falcon` tag:
 
-  **Secrets** (encrypted):
-  | Name | Value |
-  |------|-------|
-  | `FALCON_CLIENT_SECRET` | Your CrowdStrike API client secret |
-  | `FALCON_CID` | Your CID with checksum (e.g., `ABCDEF123456-78`) |
-
-  **Variables** (plaintext):
-  | Name | Value |
-  |------|-------|
-  | `FALCON_CLIENT_ID` | Your CrowdStrike API client ID |
-  | `FALCON_REGION` | Your CrowdStrike cloud (e.g., `us-1`, `us-2`, `eu-1`) |
-  | `GCP_PROJECT_ID` | Your GCP project ID |
-  | `GCP_REGION` | `us-central1` |
-  | `GCP_WIF_PROVIDER` | The full provider resource name from Step 5 above |
-  | `GCP_SERVICE_ACCOUNT` | `github-actions-falcon@<PROJECT_ID>.iam.gserviceaccount.com` |
-
-### Step 2: Create the Workflow File
-
-> **What & Why:** This workflow accepts an image name and tag as inputs, authenticates to GCP via WIF, patches the image with the Falcon sensor, and pushes the result back to GAR with the `-falcon` suffix.
-
-- [ ] Create `.github/workflows/patch-cloudrun-image.yml` in your repository:
+<div data-sensor-tags="SENSOR_TAGS:CloudRun"></div>
 
 ```yaml
-name: Patch Cloud Run Image with Falcon Sensor
-
+name: falconutil-cloudrun
 on:
   workflow_dispatch:
-    inputs:
-      image_name:
-        description: "Image name in GAR (e.g., nginx)"
-        required: true
-        type: choice
-        options:
-          - nginx
-          - python-flask
-          - go-api
-      image_tag:
-        description: "Image tag to patch (e.g., 1.0)"
-        required: true
-        type: string
-        default: "1.0"
-
-permissions:
-  id-token: write # Required for WIF OIDC
-  contents: read
-
-env:
-  GAR_BASE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/falcon-lab
-
-jobs:
-  patch:
-    name: Patch ${{ inputs.image_name }}:${{ inputs.image_tag }}
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Authenticate to Google Cloud (WIF)
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Login to Artifact Registry
-        run: |
-          gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Pull source image (workaround for credential helper)
-        run: |
-          docker pull ${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}
-
-      - name: Patch image with Falcon sensor
-        uses: crowdstrike/falconutil-action@v1.1.0
-        with:
-          falcon_client_id: ${{ vars.FALCON_CLIENT_ID }}
-          falcon_region: ${{ vars.FALCON_REGION }}
-          source_image_uri: ${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}
-          target_image_uri: ${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}-falcon
-          cid: ${{ secrets.FALCON_CID }}
-          cloud_service: CLOUDRUN
-          image_pull_policy: IfNotPresent
-        env:
-          FALCON_CLIENT_SECRET: ${{ secrets.FALCON_CLIENT_SECRET }}
-
-      - name: Push patched image to GAR
-        run: |
-          docker push ${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}-falcon
-
-      - name: Summary
-        run: |
-          echo "## Patch Summary" >> $GITHUB_STEP_SUMMARY
-          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "|-------|-------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Source | \`${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Target | \`${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}-falcon\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Cloud Service | CLOUDRUN |" >> $GITHUB_STEP_SUMMARY
-          echo "| Status | Patched successfully |" >> $GITHUB_STEP_SUMMARY
-```
-
-> **Important:** The `image_pull_policy: IfNotPresent` combined with the explicit `docker pull` step is a workaround — `falconutil` does not support Docker credential helpers (like the `gcloud` helper). By pulling the image first, it's available locally and `falconutil` doesn't need to authenticate to GAR directly.
-
----
-
-## 6. Run & Verify the Pipeline
-
-### Step 1: Trigger the Workflow
-
-> **What & Why:** Manually dispatch the workflow to patch each image. This simulates what a security team would do after a developer pushes a new version.
-
-- [ ] **GitHub:** Navigate to your repo > **Actions** > **Patch Cloud Run Image with Falcon Sensor** > Click **Run workflow**
-  - Branch: `main`
-  - Image name: `nginx`
-  - Image tag: `1.0`
-  - Click **Run workflow**
-
-- [ ] Watch the workflow run. Click into the job to see each step's logs.
-
-- [ ] Repeat for the other two images:
-  - `python-flask` : `1.0`
-  - `go-api` : `1.0`
-
-<details>
-<summary>CLI equivalent (using gh CLI)</summary>
-
-```bash
-gh workflow run patch-cloudrun-image.yml \
-  -f image_name=nginx \
-  -f image_tag=1.0
-
-gh workflow run patch-cloudrun-image.yml \
-  -f image_name=python-flask \
-  -f image_tag=1.0
-
-gh workflow run patch-cloudrun-image.yml \
-  -f image_name=go-api \
-  -f image_tag=1.0
-```
-
-</details>
-
-### Step 2: Verify Patched Images in GAR
-
-> **What & Why:** Confirm all 3 images now have both their original tag and the patched `-falcon` tag in Artifact Registry.
-
-- [ ] **Console:** Navigate to **Artifact Registry** > **falcon-lab** > Click into each image
-
-  **Expected state:**
-  | Image | Tags present |
-  |-------|-------------|
-  | `nginx` | `:1.0`, `:1.0-falcon` |
-  | `python-flask` | `:1.0`, `:1.0-falcon` |
-  | `go-api` | `:1.0`, `:1.0-falcon` |
-
-<details>
-<summary>CLI equivalent</summary>
-
-```bash
-for img in nginx python-flask go-api; do
-  echo "=== $img ==="
-  gcloud artifacts docker tags list \
-    ${REGION}-docker.pkg.dev/${PROJECT_ID}/falcon-lab/${img} \
-    --format="table(tag)"
-done
-```
-
-</details>
-
----
-
-## 7. Deploy Patched Image to Cloud Run
-
-### Step 1: Deploy the Patched nginx Image
-
-> **What & Why:** Deploy the `-falcon` tagged image to Cloud Run. The embedded sensor starts automatically via the modified entrypoint, monitors the application, and reports telemetry to CrowdStrike.
-
-- [ ] **Console:** Navigate to **Cloud Run** > Click **Create Service**
-  - Container image URL: Click **Select** > **Artifact Registry** > `falcon-lab` > `nginx` > Select `:1.0-falcon`
-  - Service name: `nginx-falcon`
-  - Region: `us-central1`
-  - Authentication: **Allow unauthenticated invocations** (for testing)
-  - Click **Container, Networking, Security** to expand:
-    - **Container** tab:
-      - Container port: `8080`
-    - **General** tab (under Execution environment):
-      - Execution environment: **Second generation**
-  - Click **Create**
-
-<details>
-<summary>CLI equivalent</summary>
-
-```bash
-gcloud run deploy nginx-falcon \
-  --image=${GAR_BASE}/nginx:1.0-falcon \
-  --platform=managed \
-  --region=$REGION \
-  --port=8080 \
-  --execution-environment=gen2 \
-  --allow-unauthenticated \
-  --set-env-vars="CS_CLOUD_SERVICE=CLOUDRUN"
-```
-
-</details>
-
-> **Critical:** The `--execution-environment=gen2` flag (or selecting "Second generation" in console) is **mandatory** for patched images. Gen1 Cloud Run uses gVisor, a sandboxed kernel that blocks the syscalls the Falcon sensor needs to start. Gen2 uses a full Linux kernel in a microVM, giving the sensor the `/proc`, `/sys`, and capabilities it requires. Without gen2, the sensor exits immediately (exit code 255) and the container fails health checks.
-
-### Step 2: Verify the Deployment
-
-> **What & Why:** Confirm the service is running, accessible, and the Falcon sensor has registered with the CrowdStrike cloud.
-
-- [ ] Get the service URL:
-
-```bash
-SERVICE_URL=$(gcloud run services describe nginx-falcon \
-  --region=$REGION --format='value(status.url)')
-echo $SERVICE_URL
-```
-
-- [ ] Test the endpoint:
-
-```bash
-curl -s $SERVICE_URL
-```
-
-> Expected: The nginx welcome page HTML.
-
-### Step 3: Verify in Falcon Console
-
-> **What & Why:** Once the Cloud Run service processes a request (triggers a cold start), the Falcon sensor inside registers with the CrowdStrike cloud.
-
-- [ ] Curl the endpoint a few times to ensure it cold-starts:
-
-```bash
-for i in {1..3}; do curl -s -o /dev/null -w "%{http_code}\n" $SERVICE_URL; done
-```
-
-- [ ] **Falcon Console:** Navigate to **Host setup and management** > **Host management** > Filter by:
-  - Look for hosts with the Cloud Run service name or container metadata
-  - The host should appear within 1-2 minutes of the first request
-
-> If the host doesn't appear, check Cloud Run logs for sensor startup errors (look for `falcon-sensor` in the log stream).
-
----
-
-## 8. Connect Back to Terraform
-
-You've built everything by hand — now let's make it repeatable. We'll import your existing resources into Terraform so you can tear down and recreate this entire lab with one command.
-
-### Step 1: Initialize Terraform
-
-> **What & Why:** `terraform init` downloads the Google provider plugin so Terraform can manage your GCP resources.
-
-- [ ] From the lab folder, run:
-
-```bash
-cd ~/projects/falcon-cloud-security-labs-workspace/serverless-containers/cloud-run
-terraform init
-```
-
-### Step 2: Update `terraform.tfvars`
-
-> **What & Why:** Fill in your actual values so Terraform matches what you created manually.
-
-- [ ] Edit `terraform.tfvars` with your values:
-
-```hcl
-project_id     = "<your-project-id>"
-project_number = "<your-project-number>"
-region         = "us-central1"
-github_org     = "<your-github-org-or-username>"
-github_repo    = "<your-repo-name>"
-```
-
-### Step 3: Import Existing Resources
-
-> **What & Why:** `terraform import` tells Terraform "this resource in my .tf file corresponds to this real thing that already exists." After import, Terraform tracks it in state and can manage its lifecycle.
-
-- [ ] Import each resource:
-
-```bash
-# Artifact Registry repository
-terraform import google_artifact_registry_repository.falcon_lab projects/${PROJECT_ID}/locations/${REGION}/repositories/falcon-lab
-
-# Service account
-terraform import google_service_account.github_actions projects/${PROJECT_ID}/serviceAccounts/github-actions-falcon@${PROJECT_ID}.iam.gserviceaccount.com
-
-# Workload Identity Pool
-terraform import google_iam_workload_identity_pool.github projects/${PROJECT_ID}/locations/global/workloadIdentityPools/github-actions-pool
-
-# Workload Identity Pool Provider
-terraform import google_iam_workload_identity_pool_provider.github projects/${PROJECT_ID}/locations/global/workloadIdentityPools/github-actions-pool/providers/github
-
-# Cloud Run service
-terraform import google_cloud_run_v2_service.nginx_falcon projects/${PROJECT_ID}/locations/${REGION}/services/nginx-falcon
-```
-
-### Step 4: Validate with terraform plan
-
-> **What & Why:** After importing, `terraform plan` should show "No changes" — meaning your .tf files perfectly describe what already exists.
-
-- [ ] Run:
-
-```bash
-terraform plan
-```
-
-> Look for: `No changes. Your infrastructure matches the configuration.`
-> If you see planned changes, read what Terraform wants to modify and update your .tf files to match the actual state.
-
-### Step 5: Test the Lifecycle
-
-- [ ] Destroy everything:
-
-```bash
-terraform destroy
-```
-
-- [ ] Recreate from scratch:
-
-```bash
-terraform apply
-```
-
-> You now have a fully repeatable lab environment. Next time, skip the manual steps and just run `terraform apply`.
-
----
-
-## 9. Cleanup
-
-When you're done with the lab:
-
-```bash
-# Option 1: Terraform (if you completed Section 8)
-terraform destroy
-
-# Option 2: Manual
-# Delete Cloud Run service
-gcloud run services delete nginx-falcon --region=$REGION --quiet
-
-# Delete all images in GAR repo
-gcloud artifacts docker images delete \
-  ${REGION}-docker.pkg.dev/${PROJECT_ID}/falcon-lab --delete-tags --quiet
-
-# Delete GAR repository
-gcloud artifacts repositories delete falcon-lab \
-  --location=$REGION --quiet
-
-# Delete WIF provider and pool
-gcloud iam workload-identity-pools providers delete github \
-  --location=global \
-  --workload-identity-pool=github-actions-pool --quiet
-
-gcloud iam workload-identity-pools delete github-actions-pool \
-  --location=global --quiet
-
-# Delete service account
-gcloud iam service-accounts delete \
-  github-actions-falcon@${PROJECT_ID}.iam.gserviceaccount.com --quiet
-```
-
-</div>
-
----
-
-<div data-mode="lab">
-
-## 10. Challenges
-
-### Challenge 1: Add FCS Vulnerability Scan Before Patching
-
-**Scenario:** Your security policy requires that images pass a vulnerability scan _before_ they get the Falcon sensor embedded. If an image has critical vulnerabilities, it should be rejected — don't waste time patching an image that needs to be rebuilt.
-
-Add a scan step using `crowdstrike/fcs-action` that runs before the patching step in the workflow.
-
-<details>
-<summary>Hint</summary>
-
-The `crowdstrike/fcs-action` uses `scan_type: image` and the `image` input for the image URI. Add it between the "Pull source image" step and the "Patch image" step.
-
-</details>
-
-<details>
-<summary>Solution</summary>
-
-Add these steps between "Pull source image" and "Patch image with Falcon sensor":
-
-```yaml
-- name: Scan image for vulnerabilities
-  id: scan
-  uses: crowdstrike/fcs-action@v4.0.1
-  with:
-    falcon_client_id: ${{ vars.FALCON_CLIENT_ID }}
-    falcon_region: ${{ vars.FALCON_REGION }}
-    scan_type: image
-    image: ${{ env.GAR_BASE }}/${{ inputs.image_name }}:${{ inputs.image_tag }}
-  env:
-    FALCON_CLIENT_SECRET: ${{ secrets.FALCON_CLIENT_SECRET }}
-
-- name: Gate on scan results
-  if: steps.scan.outputs.exit-code != '0'
-  run: |
-    echo "::error::Image failed vulnerability scan. Fix vulnerabilities before patching."
-    exit 1
-```
-
-The workflow will now fail before patching if the image has critical/high findings.
-
-</details>
-
----
-
-### Challenge 2: Matrix Strategy — Patch All Images in Parallel
-
-**Scenario:** You have 3 images to patch and don't want to manually trigger the workflow 3 times. Create a "patch-all" workflow that uses a matrix strategy to patch all images in parallel with a single button click.
-
-<details>
-<summary>Hint</summary>
-
-Use `strategy.matrix` with a list of image names. Each matrix entry runs as a separate parallel job. Keep the same steps but reference `${{ matrix.image }}` instead of `${{ inputs.image_name }}`.
-
-</details>
-
-<details>
-<summary>Solution</summary>
-
-Create `.github/workflows/patch-all-cloudrun-images.yml`:
-
-```yaml
-name: Patch All Cloud Run Images
-
-on:
-  workflow_dispatch:
-    inputs:
-      image_tag:
-        description: "Tag to patch across all images"
-        required: true
-        default: "1.0"
 
 permissions:
   id-token: write
   contents: read
 
-env:
-  GAR_BASE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/falcon-lab
-
 jobs:
-  patch:
-    name: Patch ${{ matrix.image }}
+  patch-and-push:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        image:
-          - nginx
-          - python-flask
-          - go-api
-      fail-fast: false
-
+    env:
+      REGISTRY: {{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}
+      APP_IMAGE: nginx:1.0
     steps:
-      - name: Authenticate to Google Cloud (WIF)
-        uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@v3
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Login to Artifact Registry
-        run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Pull source image
-        run: docker pull ${{ env.GAR_BASE }}/${{ matrix.image }}:${{ inputs.image_tag }}
-
-      - name: Patch image with Falcon sensor
-        uses: crowdstrike/falconutil-action@v1.1.0
-        with:
-          falcon_client_id: ${{ vars.FALCON_CLIENT_ID }}
-          falcon_region: ${{ vars.FALCON_REGION }}
-          source_image_uri: ${{ env.GAR_BASE }}/${{ matrix.image }}:${{ inputs.image_tag }}
-          target_image_uri: ${{ env.GAR_BASE }}/${{ matrix.image }}:${{ inputs.image_tag }}-falcon
-          cid: ${{ secrets.FALCON_CID }}
-          cloud_service: CLOUDRUN
-          image_pull_policy: IfNotPresent
-        env:
-          FALCON_CLIENT_SECRET: ${{ secrets.FALCON_CLIENT_SECRET }}
-
-      - name: Push patched image
-        run: docker push ${{ env.GAR_BASE }}/${{ matrix.image }}:${{ inputs.image_tag }}-falcon
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Log Docker in to Artifact Registry
+        run: gcloud auth configure-docker {{REGION}}-docker.pkg.dev --quiet
+      - name: Find the newest sensor tag
+        run: |
+          tag=$(gcloud artifacts docker images list $REGISTRY/falcon-container \
+            --include-tags --sort-by=~updateTime --limit=1 --format='value(tags[0])')
+          echo "SENSOR_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Pull the sensor and app images as amd64
+        run: |
+          docker pull --platform linux/amd64 $REGISTRY/falcon-container:$SENSOR_TAG
+          docker pull --platform linux/amd64 $REGISTRY/$APP_IMAGE
+      - name: Patch the application image
+        run: |
+          docker run --user 0:0 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            --rm $REGISTRY/falcon-container:$SENSOR_TAG \
+            falconutil patch-image \
+            --source-image-uri $REGISTRY/$APP_IMAGE \
+            --target-image-uri $REGISTRY/$APP_IMAGE-falcon \
+            --falcon-image-uri $REGISTRY/falcon-container:$SENSOR_TAG \
+            --cid ${{ secrets.FALCON_CID }} \
+            --image-pull-policy IfNotPresent \
+            --platform linux/amd64 \
+            --falconctl-opts "--tags=<SENSOR_TAGS:CloudRun>" \
+            --cloud-service CLOUDRUN
+      - name: Push the patched image
+        run: docker push $REGISTRY/$APP_IMAGE-falcon
 ```
 
-This patches all 3 images in parallel instead of sequentially.
+> **Why this matters:** The workflow patches from the unpatched tag every run, so a new app build or a newer sensor is picked up by re-running it. The `permissions` block with `id-token: write` is what lets the run request the short-lived token.
+
+### Step 7: Run the workflow
+
+- [ ] In your repository open the **Actions** tab, select **falconutil-cloudrun**, then **Run workflow**. If **Run workflow** is missing, the file is not on your default branch yet.
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gh workflow run falconutil-cloudrun.yml
+```
 
 </details>
 
+> **Verify:** The patch step ends with `Successfully built image` and the push step uploads `nginx:1.0-falcon`. The tag already existed from section 4, so the green run and the push step output are your confirmation.
+
 ---
 
-### Challenge 3: Automated Trigger via Pub/Sub (Bonus)
+## 8. Clean Up
 
-**Scenario:** Instead of manually triggering the workflow, set up a Cloud Pub/Sub notification that fires when a new image is pushed to GAR. Use a Cloud Function or GitHub webhook to automatically trigger the patching workflow for any new `:X.Y` tag (but not for tags that already end in `-falcon`).
+> **Destructive:** This deletes the Cloud Run service, every image in the repository, and the pipeline identities. Run it only when you are finished.
+
+### Step 1: Delete the service
+
+- [ ] **Console:** Navigate to **Cloud Run** → **Services** → select `{{SERVICE_NAME}}` → **Delete**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gcloud run services delete {{SERVICE_NAME}} --region={{REGION}} --project={{GCP_PROJECT_ID}} --quiet
+```
+
+</details>
+
+### Step 2: Delete the repository
+
+- [ ] **Console:** Navigate to **Artifact Registry** → **Repositories** → select `{{REPO_NAME}}` → **Delete**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gcloud artifacts repositories delete {{REPO_NAME}} --location={{REGION}} --project={{GCP_PROJECT_ID}} --quiet
+```
+
+</details>
+
+### Step 3: Delete the pipeline identities
+
+Skip this step if you did not do section 7.
+
+- [ ] **Console:** Delete the pool under **IAM & Admin** → **Workload Identity Federation**, and the account under **IAM & Admin** → **Service Accounts**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+gcloud iam workload-identity-pools delete github-pool --location=global --project={{GCP_PROJECT_ID}} --quiet
+```
+
+```bash
+gcloud iam service-accounts delete falcon-patch-pipeline@{{GCP_PROJECT_ID}}.iam.gserviceaccount.com --project={{GCP_PROJECT_ID}} --quiet
+```
+
+</details>
+
+- [ ] Delete the `falconutil-cloudrun` workflow file, the `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` variables, and the `FALCON_CID` secret from your repository, and the `falcon-cloudrun-sample` folder from your machine.
+
+> **Note:** A deleted pool keeps its name for 30 days. To re-run sooner, use a different pool name, or restore it:
+
+```bash
+gcloud iam workload-identity-pools undelete github-pool --location=global --project={{GCP_PROJECT_ID}}
+```
+
+> **Note:** Host entries stay in the Falcon console for a while after the instances are gone.
+
+---
+
+## 9. Challenges
+
+### Challenge 1: Scan before patching
+
+**Scenario:** Your security policy says an image must pass a vulnerability scan before it gets the sensor. Add a scan step that fails the workflow when the image has findings.
 
 <details>
 <summary>Hint</summary>
 
-1. Enable Artifact Registry Pub/Sub notifications on the `falcon-lab` repo
-2. Create a Cloud Function that receives Pub/Sub messages, filters for new tags (excluding `-falcon`), and calls the GitHub Actions API to dispatch the workflow
-3. Use the `gh api` format: `POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches`
+`crowdstrike/fcs-action` takes `scan_type: image` and an `image` input. It needs a Falcon API client with the **Cloud Security Tools Download** (Read), **Falcon Container CLI** (Read and Write), and **Falcon Container Image** (Read and Write) scopes, which differ from the pull client. Add `FALCON_CLIENT_ID` and `FALCON_REGION` (for example `us-1`) as variables and `FALCON_CLIENT_SECRET` as a secret, then place the step after the source image is pulled and before the patch step.
 
 </details>
 
 <details>
 <summary>Solution</summary>
 
-**Step 1:** GAR automatically publishes to the topic `gcr` when images are pushed (for Docker-format repos). Create a subscription:
+Add these steps between "Pull the sensor and app images" and "Patch the application image":
 
-```bash
-gcloud pubsub subscriptions create gar-falcon-trigger \
-  --topic=gcr \
-  --push-endpoint=<YOUR_CLOUD_FUNCTION_URL>
+```yaml
+      - name: Scan image for vulnerabilities
+        id: scan
+        continue-on-error: true
+        uses: crowdstrike/fcs-action@v5.0.4
+        with:
+          falcon_client_id: ${{ vars.FALCON_CLIENT_ID }}
+          falcon_region: ${{ vars.FALCON_REGION }}
+          scan_type: image
+          image: ${{ env.REGISTRY }}/${{ env.APP_IMAGE }}
+        env:
+          FALCON_CLIENT_SECRET: ${{ secrets.FALCON_CLIENT_SECRET }}
+      - name: Gate on scan results
+        if: steps.scan.outputs.exit-code != '0'
+        run: |
+          echo "::error::Image failed the vulnerability scan. Fix it before patching."
+          exit 1
 ```
 
-**Step 2:** Cloud Function (Python) that dispatches the GitHub workflow:
-
-```python
-import functions_framework
-import json
-import base64
-import requests
-import os
-
-@functions_framework.cloud_event
-def trigger_patching(cloud_event):
-    """Triggered by Pub/Sub message when image is pushed to GAR."""
-    data = json.loads(base64.b64decode(cloud_event.data["message"]["data"]))
-
-    # Only process INSERT actions (new tags)
-    if data.get("action") != "INSERT":
-        return
-
-    tag = data.get("tag", "")
-    digest = data.get("digest", "")
-
-    # Skip if it's already a patched image
-    if tag.endswith("-falcon"):
-        return
-
-    # Extract image name from the full path
-    # Format: us-central1-docker.pkg.dev/PROJECT/falcon-lab/IMAGE:TAG
-    image_name = tag.split("/")[-1].split(":")[0]
-    image_tag = tag.split(":")[-1]
-
-    # Dispatch GitHub Actions workflow
-    resp = requests.post(
-        f"https://api.github.com/repos/{os.environ['GITHUB_REPO']}/actions/workflows/patch-cloudrun-image.yml/dispatches",
-        headers={
-            "Authorization": f"token {os.environ['GITHUB_PAT']}",
-            "Accept": "application/vnd.github+json",
-        },
-        json={
-            "ref": "main",
-            "inputs": {
-                "image_name": image_name,
-                "image_tag": image_tag,
-            },
-        },
-    )
-    print(f"Dispatched workflow for {image_name}:{image_tag} - Status: {resp.status_code}")
-```
-
-This creates a fully automated pipeline: dev pushes image > GAR > Pub/Sub > Cloud Function > GitHub Actions > patched image back in GAR.
+The workflow now stops before patching if the scan finds issues above your policy.
 
 </details>
 
-</div>
+### Challenge 2: Deploy from the pipeline
 
-<div data-mode="lab">
+**Scenario:** The pipeline stops at the registry, so someone still deploys by hand. Extend it to roll the patched image out to Cloud Run.
 
-## 11. Quick Reference
+<details>
+<summary>Hint</summary>
 
-| Action                  | Console Path                                     | CLI Command                                                                                                                                                |
-| ----------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Create GAR repo         | Artifact Registry > Create Repository            | `gcloud artifacts repositories create <name> --repository-format=docker --location=<region>`                                                               |
-| List image tags         | Artifact Registry > Repo > Image                 | `gcloud artifacts docker tags list <image-path>`                                                                                                           |
-| GAR Docker login        | —                                                | `gcloud auth configure-docker <region>-docker.pkg.dev`                                                                                                     |
-| Pull CrowdStrike sensor | —                                                | `bash <(curl -Ls .../falcon-container-sensor-pull.sh) -t falcon-container --platform x86_64`                                                               |
-| Patch image locally     | —                                                | `docker run ... falconutil patch-image --source-image-uri <src> --target-image-uri <tgt> --falcon-image-uri <sensor> --cid <cid> --cloud-service CLOUDRUN` |
-| Create service account  | IAM > Service Accounts > Create                  | `gcloud iam service-accounts create <name>`                                                                                                                |
-| Create WIF pool         | IAM > Workload Identity Federation > Create Pool | `gcloud iam workload-identity-pools create <name> --location=global`                                                                                       |
-| Add OIDC provider       | WIF Pool > Add Provider                          | `gcloud iam workload-identity-pools providers create-oidc <name> ...`                                                                                      |
-| Deploy to Cloud Run     | Cloud Run > Create Service                       | `gcloud run deploy <name> --image=<uri> --execution-environment=gen2`                                                                                      |
-| Trigger GH Actions      | Actions > Workflow > Run                         | `gh workflow run patch-cloudrun-image.yml -f image_name=nginx -f image_tag=1.0`                                                                            |
-| Get project number      | —                                                | `gcloud projects describe $PROJECT_ID --format='value(projectNumber)'`                                                                                     |
+The pipeline service account needs permission to deploy and to act as the identity the service runs as. Use `google-github-actions/deploy-cloudrun` and pass the second generation flag.
+
+</details>
+
+<details>
+<summary>Solution</summary>
+
+Grant the pipeline account `roles/run.developer` on the project, and `roles/iam.serviceAccountUser` on the service account your service runs as. Then append this step to the job:
+
+```yaml
+      - name: Deploy to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v3
+        with:
+          service: {{SERVICE_NAME}}
+          region: {{REGION}}
+          image: ${{ env.REGISTRY }}/${{ env.APP_IMAGE }}-falcon
+          flags: --execution-environment=gen2 --port=8080 --no-allow-unauthenticated
+```
+
+</details>
+
+### Challenge 3: Keep the sensor with a custom start command
+
+**Scenario:** Redeploy your service with `--command=nginx --args=-g,"daemon off;"` and watch the sensor stop registering: a command you set replaces the entrypoint `falconutil` wrote. Fix the deployment without rebuilding the image.
+
+<details>
+<summary>Solution</summary>
+
+A command you set on the service replaces the entrypoint that `falconutil` wrote. Start the command with the Falcon entrypoint so the sensor launches first:
+
+```bash
+gcloud run deploy {{SERVICE_NAME}} \
+  --image={{REGION}}-docker.pkg.dev/{{GCP_PROJECT_ID}}/{{REPO_NAME}}/nginx:1.0-falcon \
+  --region={{REGION}} --project={{GCP_PROJECT_ID}} \
+  --command=/opt/CrowdStrike/rootfs/bin/falcon-entrypoint \
+  --args=nginx,-g,"daemon off;"
+```
+
+</details>
 
 ---
 
-_Created: 2026-06-15 | Topics: cloud-security, falcon-sensor, cloud-run, artifact-registry, github-actions, workload-identity-federation, image-patching, serverless_
+## Quick Reference
+
+| Action | Console Path | CLI Command |
+|--------|-------------|-------------|
+| Create the repository | **Artifact Registry** → **Create repository** | `gcloud artifacts repositories create <repo> --repository-format=docker --location=<region>` |
+| Docker login to Artifact Registry | | `gcloud auth configure-docker <region>-docker.pkg.dev` |
+| Copy the sensor into your repository | | `falcon-container-sensor-pull.sh -t falcon-container --platform x86_64 --copy <registry>` |
+| Read the sensor tag | **Artifact Registry** → repository → `falcon-container` | `gcloud artifacts docker images list <registry>/falcon-container --include-tags --sort-by=~updateTime --limit=1` |
+| Patch an image | | `falconutil patch-image ... --cloud-service CLOUDRUN` |
+| Deploy to Cloud Run | **Cloud Run** → **Deploy container** | `gcloud run deploy <service> --image=<uri> --execution-environment=gen2` |
+| Read container logs | **Cloud Run** → service → **Logs** | `gcloud run services logs read <service>` |
+| Create the pipeline pool | **IAM & Admin** → **Workload Identity Federation** | `gcloud iam workload-identity-pools create <pool> --location=global` |
+| Roll back | **Cloud Run** → service → **Revisions** → **Manage traffic** | `gcloud run services update-traffic <service> --to-revisions=<rev>=100` |
+| Send traffic to the newest revision again | **Cloud Run** → service → **Revisions** → **Manage traffic** | `gcloud run services update-traffic <service> --to-latest` |
 
 </div>

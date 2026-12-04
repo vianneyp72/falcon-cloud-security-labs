@@ -256,7 +256,18 @@ const LABS = [
 
   { id: 'serverless-containers/azure-container-apps',      label: 'Azure Container Apps',      area: 'Serverless Containers', md: 'serverless-containers/azure-container-apps/lab.md' },
   { id: 'serverless-containers/azure-container-instances', label: 'Azure Container Instances', area: 'Serverless Containers', md: 'serverless-containers/azure-container-instances/lab.md' },
-  { id: 'serverless-containers/cloud-run',                 label: 'Cloud Run',                 area: 'Serverless Containers', md: 'serverless-containers/cloud-run/lab.md' },
+  {
+    id: 'serverless-containers/cloud-run', label: 'Cloud Run', area: 'Serverless Containers', md: 'serverless-containers/cloud-run/lab.md',
+    variables: {
+      modes: ['lab'],
+      fields: [
+        { key: 'GCP_PROJECT_ID', label: 'GCP project ID',             type: 'text', default: 'your-project-id' },
+        { key: 'REGION',       label: 'Region',                      type: 'text', default: 'us-central1' },
+        { key: 'REPO_NAME',    label: 'Artifact Registry repository', type: 'text', default: 'falcon-lab' },
+        { key: 'SERVICE_NAME', label: 'Cloud Run service name',      type: 'text', default: 'nginx-falcon' },
+      ],
+    },
+  },
 
   { id: 'kubernetes/helm-daemonset/aks-automatic', label: 'AKS Automatic', area: 'Kubernetes · Helm DaemonSet', md: 'kubernetes/helm-daemonset/aks-automatic/lab.md' },
   { id: 'kubernetes/helm-sidecar/aks-virtual-nodes', label: 'AKS Virtual Nodes', area: 'Kubernetes · Helm Sidecar', md: 'kubernetes/helm-sidecar/aks-virtual-nodes/lab.md' },

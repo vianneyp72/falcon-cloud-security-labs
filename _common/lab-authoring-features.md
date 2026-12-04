@@ -68,6 +68,9 @@ With no value the panel shows the Kubernetes set: Falcon cloud, components (KAC,
 | `logging` | Send sensor logs to CloudWatch | `#@opt=logging` |
 | `pacing` | Slow the instance rollout | `#@opt=pacing` |
 | `limits` | Cap sensor CPU and memory | `#@opt=limits` |
+| `warm` | Keep one Cloud Run instance warm (`--min-instances=1`) | `#@opt=warm` |
+| `appname` | Group containers under one app name (`CS_APP_NAME`) | `#@opt=appname` |
+| `iouring` | App uses `io_uring` (`__CS_ENABLE_IO_URING_SYSCALLS`) | `#@opt=iouring` |
 
 Example for a CloudFormation lab (the proxy and limits values are editable placeholders, so the reader changes them in the command after ticking the box):
 
@@ -81,7 +84,7 @@ Example for a CloudFormation lab (the proxy and limits values are editable place
 
 The Falcon cloud row shares state with `<div data-choice-picker="falconcloud">`, so a lab can use either and they stay in sync. Use the panel when the cloud only adds lines to one command (as above); use the standalone picker with `data-choice` blocks when whole steps differ per cloud. Settings that do not map to a command line (for example `Trace`, `Billing`) go in a closed `<details><summary>Other parameters you can add</summary>` table under the command.
 
-To add a new option, add an entry to `EXTRAS` in `DeployOptions.jsx` (label, hint, short name), list its id in the `data-deploy-options` attribute, and gate the lines with `#@opt=<id>`. Update this table. Examples: `ecs/managed-instances-daemon/lab.md`, `ecs/ec2-daemon-service/lab.md`, `kubernetes/helm-daemonset/k8s-standard/lab.md`.
+To add a new option, add an entry to `EXTRAS` in `DeployOptions.jsx` (label, hint, short name), list its id in the `data-deploy-options` attribute, and gate the lines with `#@opt=<id>`. Update this table. Saved state and defaults are derived from `EXTRAS`, so adding an entry there is the only code change. Examples: `ecs/managed-instances-daemon/lab.md`, `ecs/ec2-daemon-service/lab.md`, `serverless-containers/cloud-run/lab.md`, `kubernetes/helm-daemonset/k8s-standard/lab.md`.
 
 ## Line gates in code blocks
 
@@ -95,7 +98,7 @@ Append a marker to the end of a line. The marker is stripped from what the reade
 
 | Marker | Values |
 |---|---|
-| `#@opt=` | `kac`, `nokac`, `iar`, `noiar`, `proxy`, `logging`, `pacing`, `limits` |
+| `#@opt=` | `kac`, `nokac`, `iar`, `noiar`, `proxy`, `logging`, `pacing`, `limits`, `warm`, `appname`, `iouring` |
 | `#@choice=` | `key:option` from the Choice picker table (comma list of options means any match), for example `#@choice=secrets:k8s` |
 | `#@region=` | `commercial`, `gov`, `gov1`, `gov2` |
 | `#@registry=` | see the registry table above |
@@ -109,7 +112,7 @@ Gotchas:
 
 ## Option block gates
 
-`<div data-opt="kac">` shows its contents only when that Additional-settings option is active (same values as `#@opt=`: `kac`, `nokac`, `iar`, `noiar`, `proxy`, `logging`, `pacing`, `limits`; comma list means any match). Use it to hide a whole install step, intro line and code block together, when a component is unchecked. Blank lines after the opening tag and before `</div>` are required. See the KAC and Image Analyzer installs in `kubernetes/helm-sidecar/eks-fargate/lab.md`.
+`<div data-opt="kac">` shows its contents only when that Additional-settings option is active (same values as `#@opt=`: `kac`, `nokac`, `iar`, `noiar`, `proxy`, `logging`, `pacing`, `limits`, `warm`, `appname`, `iouring`; comma list means any match). Use it to hide a whole install step, intro line and code block together, when a component is unchecked. Blank lines after the opening tag and before `</div>` are required. See the KAC and Image Analyzer installs in `kubernetes/helm-sidecar/eks-fargate/lab.md`.
 
 ## Method picker (Fargate profile)
 

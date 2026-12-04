@@ -59,6 +59,16 @@ function TokenSubstitutingCodeBlock({ language, children }) {
   return <CodeBlock language={language}>{substituted}</CodeBlock>
 }
 
+// Inline `code` spans (for example `Name: {{REPO_NAME}}` in a console bullet) get
+// the same {{TOKEN}} substitution as fenced blocks. Same context subscription, so
+// the components map stays stable across keystrokes.
+function TokenSubstitutingInlineCode({ className, children, ...props }) {
+  const ctx = useContext(LabVarsContext)
+  const text = String(children)
+  const substituted = ctx?.values ? substituteTokens(text, ctx.values) : text
+  return <code className={className} {...props}>{substituted}</code>
+}
+
 // Wrapper for `<div data-cloud="...">` blocks. Reads the selected cloud from
 // context so it updates on CLOUD change without needing to be in the outer
 // `components` deps (which would remount LabVariables and lose scroll-anchor
@@ -220,6 +230,9 @@ export default function LabRenderer({ labKey: route }) {
             {codeContent}
           </CodeBlock>
         )
+      }
+      if (hasVariables && typeof children === 'string' && children.includes('{{')) {
+        return <TokenSubstitutingInlineCode className={className} {...props}>{children}</TokenSubstitutingInlineCode>
       }
       return <code className={className} {...props}>{children}</code>
     },
