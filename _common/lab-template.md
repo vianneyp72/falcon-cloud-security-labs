@@ -88,7 +88,21 @@ CrowdStrike Cloud — Telemetry
      - Customer-supplied values are <PLACEHOLDERS> (never concrete demo names).
      - CLI-only is fine here. No checkboxes, no "What & Why", no time markers.
      - One command block = one step. Give each block its own intro line.
-     - It must CREATE anything it later depends on (profiles, namespaces); do not assume them. -->
+     - It must CREATE anything it later depends on (profiles, namespaces); do not assume them.
+     - Decide the customer-environment forks BEFORE drafting (image source, registry network access,
+       run from terminal vs CI, new vs existing resource, Falcon cloud). Rules and the control for each:
+       _common/lab-authoring-features.md, "Choosing forks and options".
+     - When a picker gates alternate step sequences, each alternate restarts at the same number and the
+       shared steps after them continue from the highest number reached. -->
+
+<!-- OPTIONAL: ENVIRONMENT FORKS. Delete this block if the method has no real fork. Pickers go together
+     here, above step 1, under one lead-in line. Defaults must give a working path untouched. Keys and
+     options live in CHOICES in webapp/src/components/ChoicePicker.jsx (runfrom, acrnet, ecrrepo,
+     falconcloud, secrets, ...). Gate every step the fork changes, including Verify and Clean up. -->
+
+Choose where the TODO runs and how your TODO is reachable. The page shows only the steps for your choices:
+
+<div data-choice-picker="runfrom"></div>
 
 <!-- AUTHOR: VARIABLE METHODOLOGY. Values the reader types (CID, client ID, cluster name, account,
      region, registry host) are shared <PLACEHOLDERS> entered ONCE in a data-fill-fields panel and
@@ -186,7 +200,11 @@ TODO command
      none. Pass the sections you support, for example data-deploy-options="proxy,logging,limits"
      (ids in _common/lab-authoring-features.md, "Additional settings panel"). Options that are not a
      command line go in a closed <details> table. To hide a whole component's step (intro line +
-     code block) when it is unchecked, wrap it in <div data-opt="kac"> ... </div>. -->
+     code block) when it is unchecked, wrap it in <div data-opt="kac"> ... </div>.
+     GovCloud: if the cloud only adds lines to ONE command, use the "cloud" section here with
+     #@region=gov1 / gov2 (Helm labs). If WHOLE STEPS differ per cloud (image copy, stack parameters),
+     use <div data-choice-picker="falconcloud"> with <div data-choice="falconcloud:govcloud-1"> blocks
+     and #@choice=falconcloud:govcloud-1 line gates instead (ECS labs). Only where the flag is required. -->
 
 > **Note:** Open **Additional settings** below for GovCloud, proxy, and which components to deploy. The commands update to match.
 
@@ -223,6 +241,21 @@ TODO deploy command without the pull token
 
 </div>
 
+<!-- OPTIONAL: parameters not worth a checkbox (anything that is not a command line the reader would
+     turn on: log level, billing tag, feature flags). One closed details table directly under the
+     command it extends. Copied from ecs/ec2-daemon-service. Delete if there are none. -->
+
+<details>
+<summary>Other parameters you can add</summary>
+
+Add any of these as extra `"Name=value" \` lines above the `Tags` line.
+
+| Parameter | Use |
+|---|---|
+| `TODO` | TODO what it does and the allowed values |
+
+</details>
+
 ### 5. Verify deployment
 
 Wait for every pod to reach `Ready`. Each namespace is checked in parallel and prints ✅ when ready or ❌ if not within 3 minutes:
@@ -250,7 +283,59 @@ TODO get command
 
 ### 6. Test a detection (optional)
 
-TODO Deploy a test workload, trigger activity, and confirm the detection in **Falcon Console** > **Next-Gen SIEM** > **Monitor and investigate** > **Detections** (filter **Source product** = **Cloud**).
+<!-- AUTHOR: Keep ONE of the two patterns below and delete the other. Both are copied from live labs.
+     A. Kubernetes targets: the vulnapp (kubernetes/helm-daemonset/k8s-standard, argocd/helm-application).
+     B. Host targets (EC2, ECS on EC2, VMs): the detection container with the `detect` picker
+        (ecs/ec2-daemon-service, ecs/managed-instances-daemon). Keep every `#@choice=detect:` line you
+        list in the table, and drop the rows for scripts you remove.
+     Delete the whole step if the target cannot run a test workload (Fargate patching has none).
+     Keep the Falcon console path exactly: Next-Gen SIEM > Monitor and investigate > Detections. -->
+
+<!-- PATTERN A: Kubernetes -->
+
+Deploy the CrowdStrike vulnapp, trigger a simulated attack from its web UI, and confirm the detection lands in the Falcon console.
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/crowdstrike/vulnapp/main/vulnerable.example.yaml
+```
+
+Once the pod is running, port-forward to it (this blocks, so leave it running):
+
+```bash
+kubectl port-forward svc/vulnerable-example-com 8060:80
+```
+
+Open [http://localhost:8060](http://localhost:8060) in your browser and click any attack simulation (for example **Access sensitive files**, **Kill process**) to generate activity the node sensor will detect.
+
+Check **Falcon Console** > **Next-Gen SIEM** > **Monitor and investigate** > **Detections**, then filter **Source product** = **Cloud**. A new detection should appear within a few minutes. Then stop the port-forward (Ctrl+C) and remove the app:
+
+```bash
+kubectl delete -f https://raw.githubusercontent.com/crowdstrike/vulnapp/main/vulnerable.example.yaml
+```
+
+<!-- PATTERN B: host targets -->
+
+On any TODO host (TODO how to connect, for example EC2 console > **Connect** > **Session Manager**, or SSH), run one script from CrowdStrike's detection container. Pick which attack to simulate:
+
+<div data-choice-picker="detect"></div>
+
+```bash
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh" #@choice=detect:rootkit
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Execution_via_Command-Line_Interface.sh" #@choice=detect:cli
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh" #@choice=detect:creds
+sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Command_Control_via_Remote_Access.sh" #@choice=detect:revshell
+```
+
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
+
+| Script | Detection name | Severity | What Falcon does |
+|---|---|---|---|
+| Rootkit | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `ExecutionLin` | High | Detects |
+| Credential dumping | `CredentialTheftLin` | High | Kills the process |
+| Reverse shell | `BashReverseShell` | High | Kills the process |
+
+> **Note:** Whether a script is only detected or also killed depends on the host's prevention policy. A killed script ends with exit code `137` and no output; that is the sensor working, not an error.
 
 ### 7. Clean up (optional)
 

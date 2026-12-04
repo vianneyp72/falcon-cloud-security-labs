@@ -30,6 +30,7 @@ Reference for the interactive markers the webapp understands. Start from [`lab-t
 | Callouts | `> **Lede:** text` | Anywhere | `LabRenderer.jsx` |
 | Hover tooltip | `<span data-tip="detail">term</span>` | Anywhere (Prerequisites especially) | `LabRenderer.jsx` + `content.css` |
 | Diagrams | ASCII trigger block | Core Concepts | `FlowDiagram.jsx` |
+| Which forks and options to offer | see "Choosing forks and options" | Quick Deploy | (authoring guidance) |
 
 ## Mode split
 
@@ -37,6 +38,42 @@ Reference for the interactive markers the webapp understands. Start from [`lab-t
 - Leave a blank line after each opening `<div ...>` and before each closing `</div>`, or markdown inside will not render.
 - Checkbox progress is stored per mode, so Quick Deploy and Full Lab track separately.
 - **Quick Deploy only:** omit the `data-mode="lab"` block entirely. The webapp then hides the toggle and always shows the guide half, even if the reader's stored mode is Full Lab (`contentHasLabMode` / `resolveMode` in `ModeToggle.jsx`). Example: `ecs/fargate-terraform-module/lab.md`.
+
+## Choosing forks and options (decide before drafting)
+
+Customers deviate from the default path in a few predictable ways. Offer the ones this method really has, so the page works for their environment on the first read, and offer nothing else. Every fork multiplies the paths to test and read, so each one has to earn its place.
+
+**Test for a fork.** If a customer on this path would need different commands or extra steps, and silently assuming the default would end in a failure they cannot self-diagnose (`403 Forbidden`, `ImagePullBackOff`, `AccessDenied`), it is a fork. One flag of difference is a panel switch. One sentence of difference is a note or tooltip. No difference in what they do is nothing.
+
+**Pick the control by what changes:**
+
+| What changes for the customer | Control | Live example |
+|---|---|---|
+| Where the images come from (CrowdStrike registry, or their own ECR / ACR / GAR / other) | `data-registry-picker` + `data-registry` blocks | `kubernetes/helm-daemonset/k8s-standard` |
+| Whole steps differ by environment | `data-choice-picker` + `data-choice` blocks | `acrnet` (public / firewall / private endpoint): `serverless-containers/azure-app-service`; `ecrrepo` (new / existing): `ecs/ec2-daemon-service`; `runfrom` (terminal / CI): `ecs/fargate-task-patching`; `secrets` (inline / Kubernetes Secrets): `kubernetes/argocd/helm-application` |
+| An optional add-on adds lines to one command (proxy, logging, resource limits, KAC / IAR, rollout pacing, GovCloud) | Switch in `data-deploy-options` + `#@opt=` / `#@region=` gates | `ecs/managed-instances-daemon`, `kubernetes/helm-daemonset/k8s-standard` |
+| Which tool the reader drives (console, AWS CLI, eksctl) | `data-profile-picker` | `kubernetes/helm-sidecar/eks-fargate` |
+| A parameter nobody needs by default | Closed `<details><summary>Other parameters you can add</summary>` table under the command | `ecs/ec2-daemon-service` |
+| The method supports only one option | No control. One line saying so, for example `> **Note:** **Which registry?** The template pulls only from **Amazon ECR**.` | `ecs/ec2-daemon-service` |
+
+**Forks worth checking for, in this order.** Offer one only when the method genuinely supports more than one option:
+
+1. **Image source.** CrowdStrike registry or the customer's own (ECR, ACR, GAR, other). Skip it when the method can only use one (ECS pulls only from ECR).
+2. **Network posture of the registry or target.** Public, firewalled, private endpoint. Offer it when the cloud service has these tiers and the wrong default fails with 403 or a timeout (`acrnet`). Put the symptom in the gated block, for example "the log shows `ACRTokenRetrievalFailure` with `Forbidden`", so a reader who picked wrong can find the fix.
+3. **Where it runs from.** Local terminal or CI pipeline (`runfrom`). Offer it when a pipeline needs different credentials or steps.
+4. **New or existing resource.** `ecrrepo`, existing cluster or role. Offer it when reusing one is common and the commands differ.
+5. **Falcon cloud.** Commercial, GovCloud US-1, US-2. Use the `cloud` section of the Additional settings panel (`#@region=`) when the cloud only adds lines to one command; use the standalone `falconcloud` picker (`#@choice=falconcloud:govcloud-1`, `<div data-choice="falconcloud:govcloud-1">`) when whole steps differ per cloud, as in the ECS labs (image copy, stack parameters). Both share state. Add it only where the flag is required (see the GovCloud note in the repo memory).
+6. **Egress and operations.** Proxy, logging, resource limits, pacing, KAC / IAR components. Panel switches.
+7. **Secret handling.** Inline or Kubernetes Secrets (`secrets`). Offer it when the method can store credentials either way.
+
+**Rules for every fork you add:**
+
+- **Default = the cleanest, most common path**, and the page must work untouched with every default. A reader who never touches a control gets a correct deployment.
+- **Pickers go together at the top of the guide**, before step 1, under one lead-in line ("Choose where the patching runs and how your registry is reachable:"). The registry picker lives inside its own step. Aim for three pickers or fewer per lab.
+- **Gate everything the fork changes**, not just the first command: prerequisites that apply to one branch, Verify output, Troubleshooting rows, and Clean up (a private endpoint created in step 9 must be removed in step 14, with a `> **Costs money:**` callout where it is created).
+- **Steps that differ by branch** are numbered so each alternate sequence restarts at the same number, and shared steps after them continue from the highest number reached. `audit-structure.py` checks this.
+- **Never leave a trailing "other options are extra parameters" line.** Convert it to the panel or a table.
+- **New choice key:** add it to `CHOICES` in `webapp/src/components/ChoicePicker.jsx` and to the table below. That is a `webapp/src` change: call it out in the commit message and add it to the kc2 pending-port note.
 
 ## Pickers (Quick Deploy)
 
@@ -130,6 +167,7 @@ Gotchas:
 - Two sensors in one lab (for example EC2 nodes and Fargate) use two names (`NODE_SENSOR_TAGS`, `FARGATE_SENSOR_TAGS`) and `data-tags-label="Fargate sidecar grouping tags"` to tell the boxes apart.
 - Keep a sensible default so the command works untouched, but name the lab or platform in it (`eks-fargate`) so the reader sees the pattern worth copying.
 - Skip it only where the platform cannot set tags (for example the Falcon console install of a pre-tagged AMI).
+- Full Lab with a Console route and a CLI equivalent: put one box directly above the Console bullet, have the Console bullet say "the grouping tags from the box above", and use `<SENSOR_TAGS:default>` in the CLI block. Never hardcode the value in either route or in the later Falcon-console filter step ("the tags you set (`default` by default)").
 
 ## Fill-in panel
 
