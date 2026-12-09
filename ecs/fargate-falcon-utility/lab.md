@@ -373,9 +373,103 @@ In the Falcon console go to **Host setup and management** > **Host management**,
 
 > **Heads-up:** If the task stops right away, check its **Stopped reason** in the ECS console. `CannotPullContainerError` means the execution role cannot pull from your ECR. A container that exits immediately after the deploy usually means a bad sensor tag (a space in `--falconctl-opts`) or a custom `entryPoint` that was not wrapped.
 
+### 10. Test a detection (optional)
+
+Run CrowdStrike's detection container as a one-off task, patched with the Container Sensor the same way as your app. This does not touch your service.
+
+Use your existing sensor image and ECR repository. Pull both images as amd64, so a cached multi-arch copy cannot slip in:
+
+```bash
+docker rmi <REGISTRY>/falcon-container:$SENSOR_TAG quay.io/crowdstrike/detection-container 2>/dev/null
+docker pull --platform linux/amd64 <REGISTRY>/falcon-container:$SENSOR_TAG
+docker pull --platform linux/amd64 quay.io/crowdstrike/detection-container
+docker tag quay.io/crowdstrike/detection-container <REGISTRY>/<APP_IMAGE>:detection
+```
+
+Patch the detection image with the same command as your app, and push it. `--falconctl-opts` bakes in the sensor grouping tags:
+
+<div data-sensor-tags="SENSOR_TAGS:ecs-fargate,falconutil"></div>
+
+```bash
+docker run --user 0:0 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  --rm <REGISTRY>/falcon-container:$SENSOR_TAG \
+  falconutil patch-image \
+  --source-image-uri <REGISTRY>/<APP_IMAGE>:detection \
+  --target-image-uri <REGISTRY>/<APP_IMAGE>:detection-falcon \
+  --falcon-image-uri <REGISTRY>/falcon-container:$SENSOR_TAG \
+  --cid <FALCON_CID> \
+  --image-pull-policy IfNotPresent \
+  --platform linux/amd64 \
+  --falconctl-opts "--tags=<SENSOR_TAGS:ecs-fargate,falconutil>" \
+  --cloud-service ECS_FARGATE
+```
+
+```bash
+docker push <REGISTRY>/<APP_IMAGE>:detection-falcon
+```
+
+Reuse your service's execution role and network settings, so the task can pull from ECR and reach the Falcon cloud the same way your app does:
+
+```bash
+export SVC_TASK_DEF=$(aws ecs describe-services --cluster <CLUSTER_NAME> --services <SERVICE_NAME> --region <AWS_REGION> --query 'services[0].taskDefinition' --output text)
+export EXEC_ROLE=$(aws ecs describe-task-definition --task-definition $SVC_TASK_DEF --region <AWS_REGION> --query taskDefinition.executionRoleArn --output text)
+export NETCONF=$(aws ecs describe-services --cluster <CLUSTER_NAME> --services <SERVICE_NAME> --region <AWS_REGION> --query 'services[0].networkConfiguration' --output json)
+```
+
+Register a task definition for it. Its own command does nothing useful; every run replaces it with the script you pick:
+
+```bash
+aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
+  --requires-compatibilities FARGATE --network-mode awsvpc --cpu 512 --memory 1024 \
+  --runtime-platform cpuArchitecture=X86_64,operatingSystemFamily=LINUX \
+  --execution-role-arn $EXEC_ROLE \
+  --container-definitions '[{"name":"detection","image":"<REGISTRY>/<APP_IMAGE>:detection-falcon","essential":true,"command":["echo Set a command override to pick a script"],"linuxParameters":{"capabilities":{"add":["SYS_PTRACE"]}}}]'
+```
+
+Pick which attack to simulate:
+
+<div data-choice-picker="fargatedetect"></div>
+
+| Pick | Script file | Detection name | Severity | What Falcon does |
+|---|---|---|---|---|
+| Rootkit | `Defense_Evasion_via_Rootkit.sh` | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `Execution_via_Command-Line_Interface.sh` | `ExecutionLin` | High | Detects |
+| Collection | `Collection_via_Automated_Collection.sh` | `CollectionLin` | High | Detects |
+| DNS exfiltration | `Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh` | `ExfilViaDNSRequest` | High | Detects |
+| Credential dumping | `Credential_Access_via_Credential_Dumping.sh` | `CredentialTheftLin` | High | Detects; kills the process under a blocking policy |
+| Reverse shell | `Command_Control_via_Remote_Access.sh` | `BashReverseShell` | High | Detects; kills the process under a blocking policy |
+
+Run it. The command waits 4 minutes before the script starts, because the Container Sensor starts with the task and needs time to receive its policy; a script that runs sooner may produce nothing:
+
+```bash
+export DETECT_TASK=$(aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --launch-type FARGATE --task-definition falcon-detection-test \
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh; sleep 30"]}]}' \ #@choice=fargatedetect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Execution_via_Command-Line_Interface.sh; sleep 30"]}]}' \ #@choice=fargatedetect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Collection_via_Automated_Collection.sh; sleep 30"]}]}' \ #@choice=fargatedetect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh; sleep 30"]}]}' \ #@choice=fargatedetect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh; sleep 30"]}]}' \ #@choice=fargatedetect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Command_Control_via_Remote_Access.sh; sleep 30"]}]}' \ #@choice=fargatedetect:revshell
+  --network-configuration "$NETCONF" --query 'tasks[0].taskArn' --output text)
+```
+
+> **Heads-up:** If you leave the override out, the task runs but does nothing, and keeps running until you stop it. Stop it and run it again with the override.
+
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the task. It appears about 5 to 6 minutes after you run the command.
+
+> **Look for:** The detection name from the table, on a host named after your task. Unlike an EC2 host, a Fargate detection carries the container's image labels and the ECS task and cluster details.
+
+A Fargate task keeps running after the script finishes, so stop it once you see the detection:
+
+```bash
+aws ecs stop-task --cluster <CLUSTER_NAME> --task $DETECT_TASK --region <AWS_REGION> --query 'task.lastStatus' --output text
+```
+
+> **Note:** Whether a script is only detected or also killed depends on your prevention policy, and a task that has not received its policy yet detects only. If a script shows nothing, wait a few minutes and run it again.
+
 <div data-choice="runfrom:local">
 
-### 10. Roll back (optional)
+### 11. Roll back (optional)
 
 Point the service back at the revision it ran before step 8, which `$TASK_DEF` still holds in this shell. Otherwise copy the previous revision's ARN from **Task definitions** in the ECS console:
 
@@ -385,7 +479,7 @@ aws ecs update-service --cluster <CLUSTER_NAME> --service <SERVICE_NAME> --task-
 
 > **Note:** Rolling back does not delete the `-falcon` image or the new revision. Re-register the revision any time to protect the service again.
 
-### 11. Upgrade the sensor later
+### 12. Upgrade the sensor later
 
 A patched image keeps the sensor version it was built with. To move to a newer sensor, repeat steps 3 to 8: copy the new sensor, patch your original `<APP_TAG>` image again, push, and register a new revision.
 
@@ -393,7 +487,7 @@ A patched image keeps the sensor version it was built with. To move to a newer s
 
 <div data-choice="runfrom:pipeline">
 
-### 10. Roll back (optional)
+### 11. Roll back (optional)
 
 Copy the ARN of the revision before the patched one from **Task definitions** in the ECS console, then point the service at it:
 
@@ -707,7 +801,140 @@ echo $TASK_ID
 
 > **Note:** ECS Exec is off by default, so this lab does not exec into the container. If you enabled it, `/tmp/CrowdStrike/rootfs/bin/falconctl -g --aid` prints the AID.
 
-## 6. Clean Up
+## 6. Test a Detection (Optional)
+
+> **What & Why:** Registering a host proves the sensor connects. A detection proves it is watching the containers in the task. This runs CrowdStrike's detection container as a separate one-off task, patched the same way as your app, so your service is untouched.
+
+> **Why this matters:** On Fargate the sensor starts inside the task and needs a few minutes to receive its prevention policy. A script that runs the moment the task starts may produce no detection at all, so every run below waits 4 minutes first.
+
+### Step 1: Patch the detection image
+
+- [ ] Pull both images as amd64, so a cached multi-arch copy cannot slip in:
+
+```bash
+docker rmi <REGISTRY>/falcon-container:$SENSOR_TAG quay.io/crowdstrike/detection-container 2>/dev/null
+docker pull --platform linux/amd64 <REGISTRY>/falcon-container:$SENSOR_TAG
+docker pull --platform linux/amd64 quay.io/crowdstrike/detection-container
+docker tag quay.io/crowdstrike/detection-container <REGISTRY>/<APP_IMAGE>:detection
+```
+
+- [ ] Patch and push it. `--falconctl-opts` bakes in the sensor grouping tags:
+
+<div data-sensor-tags="SENSOR_TAGS:ecs-fargate,falconutil"></div>
+
+```bash
+docker run --user 0:0 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  --rm <REGISTRY>/falcon-container:$SENSOR_TAG \
+  falconutil patch-image \
+  --source-image-uri <REGISTRY>/<APP_IMAGE>:detection \
+  --target-image-uri <REGISTRY>/<APP_IMAGE>:detection-falcon \
+  --falcon-image-uri <REGISTRY>/falcon-container:$SENSOR_TAG \
+  --cid <FALCON_CID> \
+  --image-pull-policy IfNotPresent \
+  --platform linux/amd64 \
+  --falconctl-opts "--tags=<SENSOR_TAGS:ecs-fargate,falconutil>" \
+  --cloud-service ECS_FARGATE
+```
+
+```bash
+docker push <REGISTRY>/<APP_IMAGE>:detection-falcon
+```
+
+> **Verify:** `docker images <REGISTRY>/<APP_IMAGE>` lists the `detection-falcon` tag, and the push ends with a digest line.
+
+### Step 2: Register the task definition
+
+> **What & Why:** The task definition's own command does nothing useful. Each run replaces it with the script you pick, so you can try different attacks without registering anything new.
+
+- [ ] **Console:** Navigate to **Elastic Container Service** > **Task definitions** > **Create new task definition**
+  - Task definition family: `falcon-detection-test`
+  - Launch type: **AWS Fargate**, OS/Architecture: **Linux/X86_64**, CPU: `0.5 vCPU`, Memory: `1 GB`
+  - Task execution role: the same role your service uses (open your service's task definition to read it)
+  - Container: name `detection`, image URI `<REGISTRY>/<APP_IMAGE>:detection-falcon`
+  - Under **Docker configuration**, **Command**: `echo Set a command override to pick a script`
+  - Under **Linux parameters**, add the `SYS_PTRACE` capability
+  - Click **Create**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+export SVC_TASK_DEF=$(aws ecs describe-services --cluster <CLUSTER_NAME> --services <SERVICE_NAME> --region <AWS_REGION> --query 'services[0].taskDefinition' --output text)
+export EXEC_ROLE=$(aws ecs describe-task-definition --task-definition $SVC_TASK_DEF --region <AWS_REGION> --query taskDefinition.executionRoleArn --output text)
+export NETCONF=$(aws ecs describe-services --cluster <CLUSTER_NAME> --services <SERVICE_NAME> --region <AWS_REGION> --query 'services[0].networkConfiguration' --output json)
+```
+
+```bash
+aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
+  --requires-compatibilities FARGATE --network-mode awsvpc --cpu 512 --memory 1024 \
+  --runtime-platform cpuArchitecture=X86_64,operatingSystemFamily=LINUX \
+  --execution-role-arn $EXEC_ROLE \
+  --container-definitions '[{"name":"detection","image":"<REGISTRY>/<APP_IMAGE>:detection-falcon","essential":true,"command":["echo Set a command override to pick a script"],"linuxParameters":{"capabilities":{"add":["SYS_PTRACE"]}}}]'
+```
+
+</details>
+
+### Step 3: Pick an attack and run the task
+
+Pick which attack to simulate. The table shows what each does and what Falcon reports:
+
+<div data-choice-picker="fargatedetect"></div>
+
+| Pick | Script file | Detection name | Severity | What Falcon does |
+|---|---|---|---|---|
+| Rootkit | `Defense_Evasion_via_Rootkit.sh` | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `Execution_via_Command-Line_Interface.sh` | `ExecutionLin` | High | Detects |
+| Collection | `Collection_via_Automated_Collection.sh` | `CollectionLin` | High | Detects |
+| DNS exfiltration | `Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh` | `ExfilViaDNSRequest` | High | Detects |
+| Credential dumping | `Credential_Access_via_Credential_Dumping.sh` | `CredentialTheftLin` | High | Detects; kills the process under a blocking policy |
+| Reverse shell | `Command_Control_via_Remote_Access.sh` | `BashReverseShell` | High | Detects; kills the process under a blocking policy |
+
+- [ ] **Console:** Open your cluster > **Tasks** > **Run new task**
+  - Compute options: **Launch type** > **FARGATE**
+  - Task definition: `falcon-detection-test`
+  - Networking: the same VPC, subnets and security group as your service, with **Public IP** on (or a NAT route)
+  - Expand **Container overrides** > container `detection` > **Command override**: `sleep 240; bash /home/eval/bin/<script file from the table>; sleep 30`
+  - Click **Create**
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+export DETECT_TASK=$(aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --launch-type FARGATE --task-definition falcon-detection-test \
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh; sleep 30"]}]}' \ #@choice=fargatedetect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Execution_via_Command-Line_Interface.sh; sleep 30"]}]}' \ #@choice=fargatedetect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Collection_via_Automated_Collection.sh; sleep 30"]}]}' \ #@choice=fargatedetect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh; sleep 30"]}]}' \ #@choice=fargatedetect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh; sleep 30"]}]}' \ #@choice=fargatedetect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["sleep 240; bash /home/eval/bin/Command_Control_via_Remote_Access.sh; sleep 30"]}]}' \ #@choice=fargatedetect:revshell
+  --network-configuration "$NETCONF" --query 'tasks[0].taskArn' --output text)
+```
+
+</details>
+
+> **Heads-up:** If you leave the command override out, the task runs but does nothing, and keeps running until you stop it. Stop it and run it again with the override.
+
+### Step 4: Confirm and stop the task
+
+- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the task. It appears about 5 to 6 minutes after you run it: 4 for the wait, then about a minute for Falcon.
+
+> **Look for:** The detection name from the table, on a host named after your task. Unlike an EC2 host, a Fargate detection carries the container's image labels and the ECS task and cluster details.
+
+- [ ] A Fargate task keeps running after the script finishes, so stop it. **Console:** open the task > **Stop**.
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+aws ecs stop-task --cluster <CLUSTER_NAME> --task $DETECT_TASK --region <AWS_REGION> --query 'task.lastStatus' --output text
+```
+
+</details>
+
+> **Note:** Whether a script is only detected or also killed depends on your prevention policy, and a task that has not received its policy yet detects only. If a script shows nothing, wait a few minutes and run it again.
+
+## 7. Clean Up
 
 > **Destructive:** These steps delete the sensor image and the patched image. Only run them for a lab you created; do not delete a repository your production tasks pull from.
 
@@ -723,6 +950,13 @@ aws ecs update-service --cluster <CLUSTER_NAME> --service <SERVICE_NAME> --task-
 aws ecr batch-delete-image --repository-name <APP_IMAGE> --image-ids imageTag=<APP_TAG>-falcon --region <AWS_REGION>
 aws ecr delete-repository --repository-name falcon-container --force --region <AWS_REGION>
 rm -f taskdef-falcon.json
+```
+
+- [ ] If you ran the detection test, remove its image tag and task definition revisions:
+
+```bash
+aws ecr batch-delete-image --repository-name <APP_IMAGE> --image-ids imageTag=detection imageTag=detection-falcon --region <AWS_REGION>
+for rev in $(aws ecs list-task-definitions --family-prefix falcon-detection-test --status ACTIVE --region <AWS_REGION> --query 'taskDefinitionArns[]' --output text); do aws ecs deregister-task-definition --task-definition $rev --region <AWS_REGION> --query 'taskDefinition.revision' --output text; done
 ```
 
 > **Note:** Host entries stay in the Falcon console for a while after the tasks are gone. The new task definition revision remains in ECS; deregister it from **Task definitions** if you want it gone.

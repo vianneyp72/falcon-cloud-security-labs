@@ -315,7 +315,7 @@ Managed Instances have no SSH, so run CrowdStrike's detection container as a one
 ```bash
 aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
   --requires-compatibilities MANAGED_INSTANCES --network-mode awsvpc --cpu 256 --memory 512 \
-  --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
+  --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["echo Set a command override to pick a script; exit 1"]}]'
 ```
 
 Pick which attack to simulate. The command below runs that script by overriding the task's command, so you can run it again with a different pick without registering anything new:
@@ -337,6 +337,8 @@ aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definitio
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
   --network-configuration "awsvpcConfiguration={subnets=[<SUBNET_ID>],securityGroups=[<SECURITY_GROUP_ID>],assignPublicIp=DISABLED}"
 ```
+
+> **Heads-up:** The task definition's own command only prints a reminder and exits with code `1`. If a task stops with exit code `1` and no detection, the command override was left out. Run it again with `--overrides` (or the console's **Command override**).
 
 > **Heads-up:** Managed Instances tasks never get a public IP, so `assignPublicIp=ENABLED` fails with `Assign public IP is not supported for this launch type`. In a private subnet the task needs outbound internet (a NAT gateway) to pull the image from `quay.io`. Without one, copy `detection-container` into your ECR and use that image URI, with a task execution role that can pull from ECR.
 
@@ -929,7 +931,7 @@ aws ecs update-container-instances-state --cluster {{CLUSTER_NAME}} --region {{R
 - [ ] **Console:** Navigate to **Elastic Container Service** → **Task definitions** → **Create new task definition**
   - Task definition family: `falcon-detection-test`
   - Launch type: **Managed Instances**, Network mode: **awsvpc**, CPU: `0.25 vCPU`, Memory: `0.5 GB`
-  - Container: name `detection`, image `quay.io/crowdstrike/detection-container`, Command: `bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh`
+  - Container: name `detection`, image `quay.io/crowdstrike/detection-container`, Command: `echo Set a command override to pick a script; exit 1`
   - Click **Create**
 
 <details>
@@ -938,7 +940,7 @@ aws ecs update-container-instances-state --cluster {{CLUSTER_NAME}} --region {{R
 ```bash
 aws ecs register-task-definition --region {{REGION}} --family falcon-detection-test \
   --requires-compatibilities MANAGED_INSTANCES --network-mode awsvpc --cpu 256 --memory 512 \
-  --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
+  --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["echo Set a command override to pick a script; exit 1"]}]'
 ```
 
 </details>
@@ -987,6 +989,8 @@ aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definitio
 ```
 
 </details>
+
+> **Heads-up:** The task definition's own command only prints a reminder and exits with code `1`. If a task stops with exit code `1` and no detection, the **Command override** was left out. Run the task again with it set.
 
 > **Heads-up:** Managed Instances tasks never get a public IP, so **Public IP** must stay off (the CLI rejects `assignPublicIp=ENABLED`). In a private subnet the task needs outbound internet (a NAT gateway) to pull the image from `quay.io`. Without one, copy `detection-container` into your ECR and use that image URI, with a task execution role that can pull from ECR.
 
