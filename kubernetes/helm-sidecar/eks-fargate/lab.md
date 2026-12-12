@@ -2,10 +2,10 @@
 
 Deploy CrowdStrike Falcon on an EKS **Fargate-only** cluster (no EC2 nodes) using the sidecar injector for runtime protection, plus KAC for admission control and Image Analyzer for image scanning.
 
-> **Performance note (measured on this lab's cluster):**
+> **Note:** Approximate sidecar overhead per protected pod; your numbers vary with workload.
 >
-> - **Startup:** Bare pod ~53s to Ready; injected ~62s — the sidecar adds **~10s** (init container + sensor launch).
-> - **Runtime footprint (idle):** ~**33 MiB** memory (~23 MiB RSS) and **<1 millicore** CPU per protected pod. CPU scales with syscall/process-event volume.
+> - **Startup:** the sidecar adds about 10 seconds to Ready (init container plus sensor launch).
+> - **Runtime footprint (idle):** about 33 MiB memory and under 1 millicore CPU. CPU grows with syscall and process-event volume.
 
 > **Prerequisites:**
 >
@@ -155,7 +155,7 @@ aws eks create-fargate-profile --cluster-name <CLUSTER_NAME> \
 
 > **Why this matters:** The pod execution role is what lets Fargate pull your ECR images and write logs on behalf of the pods. EKS attaches it to every pod that matches a profile, so you never set it on pods yourself. `AmazonEKSFargatePodExecutionRolePolicy` is why same-account ECR pulls need no pull secret.
 
-> **Heads-up:** Fargate only runs pods in private subnets. The `--subnets` lookup keeps the cluster subnets that do not auto-assign public IPs. If `create-fargate-profile` rejects the subnets, or the lookup prints nothing, your cluster has no private subnets; add them before continuing.
+> **Heads-up:** Fargate only runs pods in private subnets. The `--subnets` lookup keeps the cluster subnets without auto-assigned public IPs. If `create-fargate-profile` rejects the subnets, or the lookup prints nothing, your cluster has no private subnets; add them before continuing.
 
 The profile takes a minute or two to create. Wait for it to become active:
 
@@ -505,7 +505,7 @@ The `Account` value is where the cluster and ECR repos will be created. Your IAM
 
 ### Step 2: Create the cluster
 
-> **What & Why:** The Fargate profiles are the whole game on a nodeless cluster. A namespace with no matching profile can never schedule a pod. We pre-declare profiles for `default`/`kube-system` (CoreDNS), the three Falcon namespaces, and a `detection-vulnapp` namespace for testing. Cluster creation takes several minutes; do not Ctrl+C.
+> **What & Why:** The Fargate profiles are the whole game on a nodeless cluster. A namespace with no matching profile can never schedule a pod. We pre-declare profiles for `default`/`kube-system` (CoreDNS), the three Falcon namespaces, and a `detection-vulnapp` namespace for testing. Cluster creation takes several minutes; let it finish without interrupting it.
 
 > **Why this matters:** A **Fargate profile** tells EKS which pods run on Fargate, matched by namespace (and optional labels). EKS also creates a **pod execution role** for the profile. That IAM role is what lets Fargate pull images from ECR and write logs; you never attach it to pods yourself. `AmazonEKSFargatePodExecutionRolePolicy` on that role is why same-account ECR pulls need no pull secret later.
 
@@ -748,7 +748,7 @@ helm upgrade --install falcon-platform crowdstrike/falcon-platform \
 
 > **Note:** Set `agentRegion` to your Falcon cloud: `us-1`, `us-2`, or `eu-1` for commercial. For GovCloud this flag is **required**, so use `gov1` (US-GOV-1) or `gov2` (US-GOV-2). The injector and KAC derive their region from the CID.
 
-> **Sizing caveat:** Image Analyzer mounts a `tmp-volume` emptyDir (default 20Gi) sized to about 2x the largest image it scans. On Fargate this consumes the pod's ephemeral storage, so a scan-heavy pod may need a larger Fargate configuration. Watch for `Evicted` pods and raise the volume or ephemeral-storage request if needed.
+> **Heads-up:** Image Analyzer mounts a `tmp-volume` emptyDir (default 20Gi) sized to about 2x the largest image it scans. On Fargate this consumes the pod's ephemeral storage, so a scan-heavy pod may need a larger Fargate configuration. Watch for `Evicted` pods and raise the volume or ephemeral-storage request if needed.
 
 ### Step 2: Verify the injector is running on Fargate
 

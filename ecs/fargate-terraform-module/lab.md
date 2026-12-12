@@ -249,7 +249,7 @@ Preview the change before anything happens:
 terraform plan
 ```
 
-> **Verify:** The plan should show `1 to add, 1 to change, 1 to destroy`: the new task definition is added, your service is updated in place to use it, and your old task definition is removed. It should not touch your cluster, network, execution role, or log group. Anything else means a resource name in `falcon.tf` or the service edit is off; do not apply until the plan matches.
+> **Verify:** The plan should show `1 to add, 1 to change, 1 to destroy`: the new task definition is added, your service is updated in place to use it, and your old task definition is removed. It should not touch your cluster, network, execution role, or log group. Anything else means a resource name in `falcon.tf` or the service edit is off; stop here until the plan matches.
 
 Apply it. Type `yes` when prompted:
 

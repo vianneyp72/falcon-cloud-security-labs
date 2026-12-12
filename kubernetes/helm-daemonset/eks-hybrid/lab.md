@@ -168,7 +168,7 @@ done
 
 > **Heads-up:** A brand-new IAM role can take a minute to become usable everywhere, so the first attempt may fail with `Misconfigured PodExecutionRole Trust Policy`. The loop retries on that error only, up to 6 times. Success prints `CREATING`.
 
-> **Heads-up:** Fargate only runs pods in private subnets. The `--subnets` lookup keeps the cluster subnets that do not auto-assign public IPs. If `create-fargate-profile` rejects the subnets, or the lookup prints nothing, your cluster has no private subnets; add them before continuing.
+> **Heads-up:** Fargate only runs pods in private subnets. The `--subnets` lookup keeps the cluster subnets without auto-assigned public IPs. If `create-fargate-profile` rejects the subnets, or the lookup prints nothing, your cluster has no private subnets; add them before continuing.
 
 The profile takes a minute or two to create. Wait for it to become active:
 
@@ -609,7 +609,7 @@ The `Account` value is where the cluster and ECR repos will be created. Your IAM
 
 ### Step 2: Create the cluster
 
-> **What & Why:** The EC2 node group runs everything no Fargate profile matches. We pre-declare `falcon-injector` for the injector's namespace. The test app's profile is created later, in Section 6, only if you test on Fargate. Cluster creation takes several minutes; do not Ctrl+C.
+> **What & Why:** The EC2 node group runs everything no Fargate profile matches. We pre-declare `falcon-injector` for the injector's namespace. The test app's profile is created later, in Section 6, only if you test on Fargate. Cluster creation takes several minutes; let it finish without interrupting it.
 
 > **Why this matters:** A **Fargate profile** tells EKS which namespaces run on Fargate, and each profile needs a **pod execution role**, the IAM role Fargate uses to pull images from ECR and write logs. You never attach it to pods yourself, and `AmazonEKSFargatePodExecutionRolePolicy` on it is why same-account ECR pulls need no pull secret.
 
@@ -957,7 +957,7 @@ wait
 )
 ```
 
-> **Heads-up:** Injector pods run on Fargate, so they take about a minute. `Pending` almost always means no matching Fargate profile, and `ImagePullBackOff` means the ECR pull is failing (repo, tag, or role), so do not wait out the timeout.
+> **Heads-up:** Injector pods run on Fargate, so they take about a minute. `Pending` almost always means no matching Fargate profile, and `ImagePullBackOff` means the ECR pull is failing (repo, tag, or role), so check these before waiting out the timeout.
 
 <details>
 <summary>Injector pods or app pods fail with a registry timeout on a custom cluster?</summary>

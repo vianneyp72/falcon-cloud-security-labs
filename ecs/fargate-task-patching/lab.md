@@ -213,7 +213,7 @@ Finally, add `--deploy` to apply it. The script shows each service's diff and as
 ./falcon-ecs-patch.sh patch --cluster <CLUSTER_NAME> --all --falconctl-opts "--tags=<SENSOR_TAGS:ecs-fargate>" --deploy
 ```
 
-> **Warning:** Services roll out one after another, each with its own `Roll back with:` command, so save the output. Do not use `--all` on services managed by Terraform, CDK, or CloudFormation.
+> **Warning:** Services roll out one after another, each with its own `Roll back with:` command, so save the output. Skip `--all` for services managed by Terraform, CDK, or CloudFormation.
 
 </details>
 
