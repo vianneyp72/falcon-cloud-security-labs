@@ -7,7 +7,20 @@ Deploy the Falcon sensor as an ECS **daemon service** on a cluster of EC2 instan
 > - AWS account with the `aws` CLI <span data-tip="aws sts get-caller-identity should print your account.">configured</span>
 > - `git` installed <span data-tip="Used to clone the CrowdStrike CloudFormation repo. You can also download the template file from GitHub in a browser.">to get the template</span>
 > - <span data-tip="Used to copy the sensor image to ECR. It must be running: docker info should print server details, not an error. Start Docker Desktop if it fails.">Docker, Podman, or Skopeo</span> installed **and running**
-> - Permission to <span data-tip="CloudFormation stack create and delete, ECS service and task definition changes, and ECR repository create and push. If you enable logging, the deploying identity also needs logs:CreateLogGroup and iam:PassRole.">deploy stacks and push to ECR</span>
+> - AWS permissions to deploy stacks and push to ECR
+>
+>   <details>
+>   <summary>Show required permissions</summary>
+>
+>   Admin, or attach these policies:
+>
+>   - `AmazonEC2ContainerRegistryFullAccess`
+>   - `AWSCloudFormationFullAccess`
+>   - `AmazonECS_FullAccess`
+>   - `CloudWatchLogsFullAccess` (optional logging step)
+>
+>   </details>
+>
 > - CrowdStrike Falcon API <span data-tip="Needed to pull the sensor image from the CrowdStrike registry.">credentials</span> (Client ID + Secret)
 >   - Scopes to pull the sensor image:
 >     - **Falcon Images Download** (Read)
@@ -261,22 +274,35 @@ Finally, in the Falcon console go to **Host setup and management** > **Host mana
 
 ### 7. Test a detection (optional)
 
-On any container instance (EC2 console > **Connect** > **Session Manager**, or SSH), run one script from CrowdStrike's detection container. Pick which attack to simulate:
+No shell on the instance is needed: run CrowdStrike's detection container as a one-off task on the cluster. Register a task definition for it:
+
+```bash
+aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
+  --requires-compatibilities EC2 --network-mode bridge --cpu 256 --memory 512 \
+  --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
+```
+
+Pick which attack to simulate. The command below runs that script by overriding the task's command, so you can run it again with a different pick without registering anything new:
 
 <div data-choice-picker="detect"></div>
 
+Run it on your cluster. ECS places the task on one of your instances:
+
 ```bash
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh" #@choice=detect:rootkit
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Execution_via_Command-Line_Interface.sh" #@choice=detect:cli
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Collection_via_Automated_Collection.sh" #@choice=detect:collection
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh" #@choice=detect:dns
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh" #@choice=detect:creds
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Command_Control_via_Remote_Access.sh" #@choice=detect:revshell
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh" #@choice=detect:ransom
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh" #@choice=detect:webshell
+aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test --launch-type EC2 \
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' #@choice=detect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' #@choice=detect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' #@choice=detect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' #@choice=detect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' #@choice=detect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' #@choice=detect:revshell
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' #@choice=detect:ransom
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' #@choice=detect:webshell
 ```
 
-In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
+> **Heads-up:** The instance pulls the image from `quay.io`, so it needs outbound internet (it already needs it for the Falcon cloud). If the task stops with `CannotPullContainerError`, copy `detection-container` into your ECR and use that image URI in the task definition.
+
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the instance that ran the task. A detection takes about a minute to appear.
 
 | Script | Detection name | Severity | What Falcon does |
 |---|---|---|---|
@@ -289,7 +315,7 @@ In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > *
 | Reverse shell | `BashReverseShell` | High | Kills the process |
 | Ransomware | `LinProcRansomware` | High | Kills the process |
 
-> **Note:** Whether a script is only detected or also killed depends on the host's prevention policy. A killed script ends with exit code `137` and no output; that is the sensor working, not an error.
+> **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. A killed script's container stops with exit code `137`; that is the sensor working, not an error. If a script shows no detection, wait a few minutes and run it again.
 
 ### 8. Clean up (optional)
 
@@ -351,7 +377,7 @@ aws sts get-caller-identity
 
 ### Step 2: Create the cluster and two instances
 
-> **What & Why:** An ECS **cluster** is a logical grouping. With EC2 capacity, instances join it when the ECS agent on them is told the cluster name. The **container instance role** is the IAM role those instances use to talk to ECS and pull images. You also attach Session Manager access so you can open a shell later without SSH keys.
+> **What & Why:** An ECS **cluster** is a logical grouping. With EC2 capacity, instances join it when the ECS agent on them is told the cluster name. The **container instance role** is the IAM role those instances use to talk to ECS and pull images.
 
 - [ ] **Console:** Navigate to **Elastic Container Service** → **Clusters** → **Create cluster**
   - Cluster name: `{{CLUSTER_NAME}}`
@@ -363,20 +389,16 @@ aws sts get-caller-identity
   - Container instance IAM role: **Create new role**
   - Network: leave the default VPC and subnets, and turn **Auto-assign public IP** on
   - Click **Create** (the page shows the cluster as it provisions; wait until it finishes)
-- [ ] **Console:** Navigate to **IAM** → **Roles** → open `ecsInstanceRole` (the role the wizard created) → **Add permissions** → **Attach policies** → select `AmazonSSMManagedInstanceCore` → **Add permissions**
-
-> **Note:** If the wizard shows a different role name, attach `AmazonSSMManagedInstanceCore` to that role instead.
 
 <details>
 <summary>CLI equivalent</summary>
 
-Create the instance role with ECS and Session Manager access, and wrap it in an instance profile:
+Create the instance role and wrap it in an instance profile:
 
 ```bash
 aws iam create-role --role-name falcon-lab-ecs-instance-role \
   --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 aws iam attach-role-policy --role-name falcon-lab-ecs-instance-role --policy-arn arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
-aws iam attach-role-policy --role-name falcon-lab-ecs-instance-role --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
 aws iam create-instance-profile --instance-profile-name falcon-lab-ecs-instance-profile
 aws iam add-role-to-instance-profile --instance-profile-name falcon-lab-ecs-instance-profile --role-name falcon-lab-ecs-instance-role
 ```
@@ -603,13 +625,17 @@ cd aws-cloudformation-falcon-sensor-ecs/falcon-sensor-ecs-ec2
 
 > **Why this matters:** Parameters are the template's inputs. Only three are required (cluster, CID, image path). The rest, such as `Tags`, `Cloud` (required for GovCloud), proxy settings, logging, and resource limits, have safe defaults.
 
+Set the grouping tags once; the Console field and the CLI command below both use this value:
+
+<div data-sensor-tags="SENSOR_TAGS:ecs-ec2-daemon"></div>
+
 - [ ] **Console:** Set the region selector (top right) to `{{REGION}}`, then navigate to **CloudFormation** → **Stacks** → **Create stack** → **With new resources (standard)**
   - Prepare template: **Choose an existing template**, Specify template: **Upload a template file** → **Choose file** → `falcon-ecs-ec2-daemon.yaml` → **Next**
   - Stack name: `falcon-ecs-ec2-daemon-{{CLUSTER_NAME}}`
   - ECSClusterName: `{{CLUSTER_NAME}}`
   - FalconCID: your CID with checksum
   - FalconImagePath: the full image path (run `echo $FALCON_IMAGE_PATH` and paste)
-  - Tags: `ecs-ec2-daemon` (groups the hosts in the Falcon console)
+  - Tags: the grouping tags from the box above (groups the hosts in the Falcon console)
   - Cloud (GovCloud only): `us-gov-1` or `us-gov-2`
   - Click **Next** twice, then **Submit**
 
@@ -627,7 +653,7 @@ aws cloudformation deploy \
     "FalconImagePath=$FALCON_IMAGE_PATH" \
     "Cloud=us-gov-1" \ #@choice=falconcloud:govcloud-1
     "Cloud=us-gov-2" \ #@choice=falconcloud:govcloud-2
-    "Tags=ecs-ec2-daemon"
+    "Tags=<SENSOR_TAGS:ecs-ec2-daemon>"
 ```
 
 </details>
@@ -666,7 +692,7 @@ aws ecs describe-services --cluster {{CLUSTER_NAME}} --services crowdstrike-falc
 ### Step 2: Verify in Falcon console
 
 - [ ] Navigate to **Falcon Console** > **Host setup and management** > **Host management** > **Manage endpoints**
-- [ ] Filter by **Grouping Tags** with `ecs-ec2-daemon`
+- [ ] Filter by **Grouping Tags** with the tags you set (`ecs-ec2-daemon` by default)
 - [ ] Both instances should appear within a few minutes
 
 ### Step 3: Troubleshooting
@@ -682,58 +708,74 @@ aws ecs describe-services --cluster {{CLUSTER_NAME}} --services crowdstrike-falc
 
 ## 6. Test a Detection (Optional)
 
-> **What & Why:** Hosts registering proves connectivity. A detection proves the sensor is actively watching the instance and the containers on it.
+> **What & Why:** Hosts registering proves connectivity. A detection proves the sensor is actively watching the instance and the containers on it. No shell on the instance is needed: the test runs as a one-off ECS task, and the daemon sensor on whichever instance gets it sees the activity.
 
-### Step 1: Open a shell on an instance
+### Step 1: Register the detection task definition
 
-- [ ] **Console:** Navigate to **EC2** → **Instances** → select one instance → **Connect** → **Session Manager** tab → **Connect**
+- [ ] **Console:** Navigate to **Elastic Container Service** → **Task definitions** → **Create new task definition**
+  - Task definition family: `falcon-detection-test`
+  - Launch type: **Amazon EC2 instances**, Network mode: **bridge**, CPU: `0.25 vCPU`, Memory: `0.5 GB`
+  - Container: name `detection`, image `quay.io/crowdstrike/detection-container`, Command: `bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh`
+  - Click **Create**
 
 <details>
 <summary>CLI equivalent</summary>
 
-Needs the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) installed locally:
-
 ```bash
-aws ssm start-session --region {{REGION}} --target <INSTANCE_ID>
+aws ecs register-task-definition --region {{REGION}} --family falcon-detection-test \
+  --requires-compatibilities EC2 --network-mode bridge --cpu 256 --memory 512 \
+  --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
 ```
 
 </details>
 
-> **Heads-up:** If the **Connect** button for Session Manager is greyed out, the instance role is missing `AmazonSSMManagedInstanceCore` (section 1, step 2). It can take a couple of minutes after attaching for the instance to show up.
+### Step 2: Pick an attack and run the task
 
-### Step 2: Pick an attack, trigger and confirm
+> **How this works:** The task definition runs the rootkit script by default. Each run can replace that command, so you pick a different script without registering a new task definition. In the console that is the **Command override** field; in the CLI it is `--overrides`.
 
-- [ ] Pick which attack to simulate:
+Pick which attack to simulate. The table shows the script file for each, which is what goes in the console's command override as `bash /home/eval/bin/<script file>`:
 
 <div data-choice-picker="detect"></div>
 
-- [ ] In the shell, run that script in CrowdStrike's detection container:
+| Pick | Script file | Detection name | Severity | What Falcon does |
+|---|---|---|---|---|
+| Rootkit | `Defense_Evasion_via_Rootkit.sh` | `JynxRootkitInstall` | Critical | Detects |
+| Suspicious CLI | `Execution_via_Command-Line_Interface.sh` | `ExecutionLin` | High | Detects |
+| Collection | `Collection_via_Automated_Collection.sh` | `CollectionLin` | High | Detects |
+| DNS exfiltration | `Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh` | `ExfilViaDNSRequest` | High | Detects |
+| Web shell | `Webserver_Suspicious_Terminal_Spawn.sh` | `LinWebshell` | High | Detects |
+| Credential dumping | `Credential_Access_via_Credential_Dumping.sh` | `CredentialTheftLin` | High | Kills the process |
+| Reverse shell | `Command_Control_via_Remote_Access.sh` | `BashReverseShell` | High | Kills the process |
+| Ransomware | `Impact_via_Data_Encrypted_for_Impact.sh` | `LinProcRansomware` | High | Kills the process |
+
+- [ ] **Console:** Open your cluster → **Tasks** → **Run new task**
+  - Task definition: `falcon-detection-test`
+  - Compute options: **Launch type** → **EC2**
+  - Expand **Container overrides** → container `detection` → **Command override**: `bash /home/eval/bin/<script file from the table>`
+  - Click **Create**
+
+<details>
+<summary>CLI equivalent</summary>
 
 ```bash
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh" #@choice=detect:rootkit
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Execution_via_Command-Line_Interface.sh" #@choice=detect:cli
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Collection_via_Automated_Collection.sh" #@choice=detect:collection
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh" #@choice=detect:dns
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh" #@choice=detect:creds
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Command_Control_via_Remote_Access.sh" #@choice=detect:revshell
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh" #@choice=detect:ransom
-sudo docker run --rm quay.io/crowdstrike/detection-container "bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh" #@choice=detect:webshell
+aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test --launch-type EC2 \
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' #@choice=detect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' #@choice=detect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' #@choice=detect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' #@choice=detect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' #@choice=detect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' #@choice=detect:revshell
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' #@choice=detect:ransom
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' #@choice=detect:webshell
 ```
+
+</details>
+
+> **Heads-up:** The instance pulls the image from `quay.io`, so it needs outbound internet (it already needs it for the Falcon cloud). If the task stops with `CannotPullContainerError`, copy `detection-container` into your ECR and use that image URI in the task definition.
 
 - [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
 
-| Script | Detection name | Severity | What Falcon does |
-|---|---|---|---|
-| Rootkit | `JynxRootkitInstall` | Critical | Detects |
-| Suspicious CLI | `ExecutionLin` | High | Detects |
-| Collection | `CollectionLin` | High | Detects |
-| DNS exfiltration | `ExfilViaDNSRequest` | High | Detects |
-| Web shell | `LinWebshell` | High | Detects |
-| Credential dumping | `CredentialTheftLin` | High | Kills the process |
-| Reverse shell | `BashReverseShell` | High | Kills the process |
-| Ransomware | `LinProcRansomware` | High | Kills the process |
-
-> **Look for:** The detection name from the table on the instance you ran it from. A killed script ends with exit code `137` and no further output; that is the sensor working, not an error.
+> **Look for:** The detection name from the table, on the instance that ran the task. The task itself finishes and stops within seconds; that is normal, and a killed script exits without finishing, which is the sensor working.
 
 > **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. If a script shows no detection, wait a few minutes and run it again.
 
@@ -810,7 +852,6 @@ aws ecs delete-cluster --cluster {{CLUSTER_NAME}} --region {{REGION}}
 aws iam remove-role-from-instance-profile --instance-profile-name falcon-lab-ecs-instance-profile --role-name falcon-lab-ecs-instance-role
 aws iam delete-instance-profile --instance-profile-name falcon-lab-ecs-instance-profile
 aws iam detach-role-policy --role-name falcon-lab-ecs-instance-role --policy-arn arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
-aws iam detach-role-policy --role-name falcon-lab-ecs-instance-role --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
 aws iam delete-role --role-name falcon-lab-ecs-instance-role
 ```
 
