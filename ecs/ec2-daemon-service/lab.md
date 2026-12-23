@@ -274,6 +274,12 @@ Finally, in the Falcon console go to **Host setup and management** > **Host mana
 
 ### 7. Test a detection (optional)
 
+Already have the sensor on your instances, from this lab or any other method? Start here. Only the cluster and region are needed, plus an AWS CLI signed in to the right account (they match step 1 if you filled it in):
+
+<div data-fill-fields="AWS_REGION:AWS region,CLUSTER_NAME:ECS cluster name"></div>
+
+> **Warning:** The test only produces a detection on an instance that runs the sensor. Confirm your instances appear under **Host setup and management** > **Host management** > **Manage endpoints** first. If the cluster also has instances without the sensor, ECS may place the test task on one of them, and nothing shows up in the console.
+
 No shell on the instance is needed: run CrowdStrike's detection container as a one-off task on the cluster. Register a task definition for it:
 
 ```bash
@@ -709,6 +715,8 @@ aws ecs describe-services --cluster {{CLUSTER_NAME}} --services crowdstrike-falc
 ## 6. Test a Detection (Optional)
 
 > **What & Why:** Hosts registering proves connectivity. A detection proves the sensor is actively watching the instance and the containers on it. No shell on the instance is needed: the test runs as a one-off ECS task, and the daemon sensor on whichever instance gets it sees the activity.
+
+> **Note:** Sensor already running on your own cluster, installed another way? Set **Cluster name** and **Region** in the variables panel (Section 1, Step 1) to your cluster's values and start at Step 1. Make sure the instances appear under **Manage endpoints** first, or the test produces no detection.
 
 ### Step 1: Register the detection task definition
 

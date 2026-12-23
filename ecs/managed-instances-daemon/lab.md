@@ -310,7 +310,28 @@ Finally, in the Falcon console go to **Host setup and management** > **Host mana
 
 ### 7. Test a detection (optional)
 
-Managed Instances have no SSH, so run CrowdStrike's detection container as a one-off task on the cluster. Register a task definition for it:
+Already have the sensor on your instances, from this lab or any other method? Start here. Only the cluster and region are needed, plus an AWS CLI signed in to the right account (they match step 1 if you filled it in):
+
+<div data-fill-fields="AWS_REGION:AWS region,CLUSTER_NAME:ECS cluster name"></div>
+
+> **Warning:** The test only produces a detection on an instance that runs the sensor. Confirm your instances appear under **Host setup and management** > **Host management** > **Manage endpoints** first.
+
+Managed Instances have no SSH, so run CrowdStrike's detection container as a one-off task on the cluster. First look up the cluster's Managed Instances capacity provider:
+
+```bash
+export CAPACITY_PROVIDER_NAME=$(aws ecs describe-capacity-providers --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[?managedInstancesProvider].name | [0]" --output text)
+```
+
+Reuse the subnet and security group the capacity provider launches instances into, so the test task has the same network path as the sensor:
+
+```bash
+export SUBNET_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.subnets[0]" --output text)
+export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.securityGroups[0]" --output text)
+```
+
+> **Verify:** `echo $CAPACITY_PROVIDER_NAME $SUBNET_ID $SG_ID` prints a name, a `subnet-...` and an `sg-...`. `None` for the name means the cluster has no Managed Instances capacity provider; check the cluster name and region. `None` for only `SG_ID` means the provider uses the VPC's default security group; set `SG_ID` to that group's ID.
+
+Register a task definition for the detection image:
 
 ```bash
 aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
@@ -322,11 +343,11 @@ Pick which attack to simulate. The command below runs that script by overriding 
 
 <div data-choice-picker="detect"></div>
 
-Run it on your cluster, using your Managed Instances capacity provider and a subnet and security group from the cluster's VPC:
+Run it on your cluster:
 
 ```bash
 aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test \
-  --capacity-provider-strategy capacityProvider=<CAPACITY_PROVIDER_NAME>,weight=1 \
+  --capacity-provider-strategy capacityProvider=$CAPACITY_PROVIDER_NAME,weight=1 \
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' \ #@choice=detect:collection
@@ -335,7 +356,7 @@ aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definitio
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
-  --network-configuration "awsvpcConfiguration={subnets=[<SUBNET_ID>],securityGroups=[<SECURITY_GROUP_ID>],assignPublicIp=DISABLED}"
+  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=DISABLED}"
 ```
 
 > **Heads-up:** The task definition's own command only prints a reminder and exits with code `1`. If a task stops with exit code `1` and no detection, the command override was left out. Run it again with `--overrides` (or the console's **Command override**).
@@ -926,7 +947,31 @@ aws ecs update-container-instances-state --cluster {{CLUSTER_NAME}} --region {{R
 
 > **What & Why:** Hosts registering proves connectivity. A detection proves the sensor is actively watching the instance and the containers on it. Managed Instances have no SSH, so the test runs as a one-off ECS task instead of from a shell.
 
-### Step 1: Register the detection task definition
+> **Note:** Sensor already running on your own cluster, installed another way? Set **Cluster name** and **Region** in the variables panel (Section 1, Step 1) to your cluster's values and start at Step 1. Make sure the instances appear under **Manage endpoints** first, or the test produces no detection.
+
+### Step 1: Look up the capacity provider and network
+
+> **What & Why:** The test task must run through your cluster's Managed Instances capacity provider, in the same subnet and security group the instances launch into. Looking them up works on any cluster, including one this lab did not create.
+
+- [ ] **Console:** Navigate to **Elastic Container Service** → **Clusters** → `{{CLUSTER_NAME}}` → **Infrastructure** tab → **Capacity providers**, open the Managed Instances provider, and note its name, a subnet, and a security group
+
+<details>
+<summary>CLI equivalent</summary>
+
+```bash
+export CAPACITY_PROVIDER_NAME=$(aws ecs describe-capacity-providers --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[?managedInstancesProvider].name | [0]" --output text)
+```
+
+```bash
+export SUBNET_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.subnets[0]" --output text)
+export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.securityGroups[0]" --output text)
+```
+
+</details>
+
+> **Verify:** `echo $CAPACITY_PROVIDER_NAME $SUBNET_ID $SG_ID` prints a name, a `subnet-...` and an `sg-...`. `None` for the name means the cluster has no Managed Instances capacity provider. `None` for only `SG_ID` means the provider uses the VPC's default security group; set `SG_ID` to that group's ID.
+
+### Step 2: Register the detection task definition
 
 - [ ] **Console:** Navigate to **Elastic Container Service** → **Task definitions** → **Create new task definition**
   - Task definition family: `falcon-detection-test`
@@ -945,7 +990,7 @@ aws ecs register-task-definition --region {{REGION}} --family falcon-detection-t
 
 </details>
 
-### Step 2: Pick an attack and run the task
+### Step 3: Pick an attack and run the task
 
 > **How this works:** The task definition runs the rootkit script by default. Each run can replace that command, so you pick a different script without registering a new task definition. In the console that is the **Command override** field; in the CLI it is `--overrides`.
 
@@ -967,16 +1012,18 @@ Pick which attack to simulate. The table shows the script file for each, which i
 - [ ] **Console:** Open your cluster → **Tasks** → **Run new task**
   - Task definition: `falcon-detection-test`
   - Compute options: **Capacity provider strategy** → your Managed Instances capacity provider
-  - Networking: default VPC and subnets, security group `default`, **Public IP** off
+  - Networking: the subnet and security group from Step 1, **Public IP** off
   - Expand **Container overrides** → container `detection` → **Command override**: `bash /home/eval/bin/<script file from the table>`
   - Click **Create**
 
 <details>
 <summary>CLI equivalent</summary>
 
+This uses the variables from Step 1's CLI equivalent. If you looked them up in the console, replace `$CAPACITY_PROVIDER_NAME`, `$SUBNET_ID` and `$SG_ID` with the values you noted.
+
 ```bash
 aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test \
-  --capacity-provider-strategy capacityProvider={{CLUSTER_NAME}}-mi,weight=1 \
+  --capacity-provider-strategy capacityProvider=$CAPACITY_PROVIDER_NAME,weight=1 \
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' \ #@choice=detect:collection
