@@ -283,7 +283,7 @@ Already have the sensor on your instances, from this lab or any other method? St
 No shell on the instance is needed: run CrowdStrike's detection container as a one-off task on the cluster. Register a task definition for it:
 
 ```bash
-aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
+aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test-ec2 \
   --requires-compatibilities EC2 --network-mode bridge --cpu 256 --memory 512 \
   --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
 ```
@@ -295,20 +295,29 @@ Pick which attack to simulate. The command below runs that script by overriding 
 Run it on your cluster. ECS places the task on one of your instances:
 
 ```bash
-aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test --launch-type EC2 \
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' #@choice=detect:rootkit
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' #@choice=detect:cli
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' #@choice=detect:collection
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' #@choice=detect:dns
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' #@choice=detect:creds
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' #@choice=detect:revshell
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' #@choice=detect:ransom
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' #@choice=detect:webshell
+export DETECT_TASK=$(aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test-ec2 --launch-type EC2 \
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' \ #@choice=detect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' \ #@choice=detect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' \ #@choice=detect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
+  --query 'tasks[0].taskArn' --output text)
 ```
+
+Check that the task ran. It starts, runs the script and stops within seconds:
+
+```bash
+aws ecs describe-tasks --cluster <CLUSTER_NAME> --region <AWS_REGION> --tasks $DETECT_TASK --query "tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]" --output text
+```
+
+> **Verify:** `STOPPED  0  Essential container in task exited`. `PENDING` or `RUNNING` means it has not finished; run the check again in a few seconds. A script that Falcon kills can stop with a non-zero code such as `137`; that is the sensor working.
 
 > **Heads-up:** The instance pulls the image from `quay.io`, so it needs outbound internet (it already needs it for the Falcon cloud). If the task stops with `CannotPullContainerError`, copy `detection-container` into your ECR and use that image URI in the task definition.
 
-In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the instance that ran the task. A detection takes about a minute to appear.
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the instance that ran the task (a host named like `ip-10-0-1-23.ec2.internal`; it also carries your `SENSOR_TAGS` grouping tag). A detection takes about a minute to appear.
 
 | Script | Detection name | Severity | What Falcon does |
 |---|---|---|---|
@@ -721,7 +730,7 @@ aws ecs describe-services --cluster {{CLUSTER_NAME}} --services crowdstrike-falc
 ### Step 1: Register the detection task definition
 
 - [ ] **Console:** Navigate to **Elastic Container Service** → **Task definitions** → **Create new task definition**
-  - Task definition family: `falcon-detection-test`
+  - Task definition family: `falcon-detection-test-ec2`
   - Launch type: **Amazon EC2 instances**, Network mode: **bridge**, CPU: `0.25 vCPU`, Memory: `0.5 GB`
   - Container: name `detection`, image `quay.io/crowdstrike/detection-container`, Command: `bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh`
   - Click **Create**
@@ -730,7 +739,7 @@ aws ecs describe-services --cluster {{CLUSTER_NAME}} --services crowdstrike-falc
 <summary>CLI equivalent</summary>
 
 ```bash
-aws ecs register-task-definition --region {{REGION}} --family falcon-detection-test \
+aws ecs register-task-definition --region {{REGION}} --family falcon-detection-test-ec2 \
   --requires-compatibilities EC2 --network-mode bridge --cpu 256 --memory 512 \
   --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]'
 ```
@@ -757,7 +766,7 @@ Pick which attack to simulate. The table shows the script file for each, which i
 | Ransomware | `Impact_via_Data_Encrypted_for_Impact.sh` | `LinProcRansomware` | High | Kills the process |
 
 - [ ] **Console:** Open your cluster → **Tasks** → **Run new task**
-  - Task definition: `falcon-detection-test`
+  - Task definition: `falcon-detection-test-ec2`
   - Compute options: **Launch type** → **EC2**
   - Expand **Container overrides** → container `detection` → **Command override**: `bash /home/eval/bin/<script file from the table>`
   - Click **Create**
@@ -766,24 +775,31 @@ Pick which attack to simulate. The table shows the script file for each, which i
 <summary>CLI equivalent</summary>
 
 ```bash
-aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test --launch-type EC2 \
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' #@choice=detect:rootkit
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' #@choice=detect:cli
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' #@choice=detect:collection
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' #@choice=detect:dns
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' #@choice=detect:creds
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' #@choice=detect:revshell
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' #@choice=detect:ransom
-  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' #@choice=detect:webshell
+export DETECT_TASK=$(aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test-ec2 --launch-type EC2 \
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Collection_via_Automated_Collection.sh"]}]}' \ #@choice=detect:collection
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Exfiltration_via_Exfiltration_Over_Alternative_Protocol.sh"]}]}' \ #@choice=detect:dns
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Credential_Access_via_Credential_Dumping.sh"]}]}' \ #@choice=detect:creds
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
+  --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
+  --query 'tasks[0].taskArn' --output text)
+```
+
+Check that the task ran:
+
+```bash
+aws ecs describe-tasks --cluster {{CLUSTER_NAME}} --region {{REGION}} --tasks $DETECT_TASK --query "tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]" --output text
 ```
 
 </details>
 
 > **Heads-up:** The instance pulls the image from `quay.io`, so it needs outbound internet (it already needs it for the Falcon cloud). If the task stops with `CannotPullContainerError`, copy `detection-container` into your ECR and use that image URI in the task definition.
 
-- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
+- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host (named like `ip-10-0-1-23.ec2.internal`; it also carries your `SENSOR_TAGS` grouping tag). A detection takes about a minute to appear.
 
-> **Look for:** The detection name from the table, on the instance that ran the task. The task itself finishes and stops within seconds; that is normal, and a killed script exits without finishing, which is the sensor working.
+> **Look for:** The detection name from the table, on the instance that ran the task. In the console the task's **Last status** reads `Stopped` within seconds; that is normal, and a killed script exits without finishing, which is the sensor working.
 
 > **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. If a script shows no detection, wait a few minutes and run it again.
 

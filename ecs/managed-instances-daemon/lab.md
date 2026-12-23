@@ -325,8 +325,8 @@ export CAPACITY_PROVIDER_NAME=$(aws ecs describe-capacity-providers --cluster <C
 Reuse the subnet and security group the capacity provider launches instances into, so the test task has the same network path as the sensor:
 
 ```bash
-export SUBNET_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.subnets[0]" --output text)
-export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.securityGroups[0]" --output text)
+export SUBNET_ID=$(aws ecs describe-capacity-providers --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[?managedInstancesProvider] | [0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.subnets[0]" --output text)
+export SG_ID=$(aws ecs describe-capacity-providers --cluster <CLUSTER_NAME> --region <AWS_REGION> --query "capacityProviders[?managedInstancesProvider] | [0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.securityGroups[0]" --output text)
 ```
 
 > **Verify:** `echo $CAPACITY_PROVIDER_NAME $SUBNET_ID $SG_ID` prints a name, a `subnet-...` and an `sg-...`. `None` for the name means the cluster has no Managed Instances capacity provider; check the cluster name and region. `None` for only `SG_ID` means the provider uses the VPC's default security group; set `SG_ID` to that group's ID.
@@ -334,7 +334,7 @@ export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACIT
 Register a task definition for the detection image:
 
 ```bash
-aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test \
+aws ecs register-task-definition --region <AWS_REGION> --family falcon-detection-test-mi \
   --requires-compatibilities MANAGED_INSTANCES --network-mode awsvpc --cpu 256 --memory 512 \
   --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["echo Set a command override to pick a script; exit 1"]}]'
 ```
@@ -346,7 +346,7 @@ Pick which attack to simulate. The command below runs that script by overriding 
 Run it on your cluster:
 
 ```bash
-aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test \
+export DETECT_TASK=$(aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definition falcon-detection-test-mi \
   --capacity-provider-strategy capacityProvider=$CAPACITY_PROVIDER_NAME,weight=1 \
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
@@ -356,14 +356,23 @@ aws ecs run-task --cluster <CLUSTER_NAME> --region <AWS_REGION> --task-definitio
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
-  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=DISABLED}"
+  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=DISABLED}" \
+  --query 'tasks[0].taskArn' --output text)
 ```
+
+Check that the task ran. It starts, runs the script and stops within seconds:
+
+```bash
+aws ecs describe-tasks --cluster <CLUSTER_NAME> --region <AWS_REGION> --tasks $DETECT_TASK --query "tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]" --output text
+```
+
+> **Verify:** `STOPPED  0  Essential container in task exited`. `PENDING` or `RUNNING` means it has not finished; run the check again in a few seconds. A script that Falcon kills can stop with a non-zero code such as `137`; that is the sensor working.
 
 > **Heads-up:** The task definition's own command only prints a reminder and exits with code `1`. If a task stops with exit code `1` and no detection, the command override was left out. Run it again with `--overrides` (or the console's **Command override**).
 
 > **Heads-up:** Managed Instances tasks never get a public IP, so `assignPublicIp=ENABLED` fails with `Assign public IP is not supported for this launch type`. In a private subnet the task needs outbound internet (a NAT gateway) to pull the image from `quay.io`. Without one, copy `detection-container` into your ECR and use that image URI, with a task execution role that can pull from ECR.
 
-In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the instance that ran the task. A detection takes about a minute to appear.
+In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the instance that ran the task (a host named like `ip-10-0-1-23.ec2.internal`; it also carries your `SENSOR_TAGS` grouping tag). A detection takes about a minute to appear.
 
 | Script | Detection name | Severity | What Falcon does |
 |---|---|---|---|
@@ -963,8 +972,8 @@ export CAPACITY_PROVIDER_NAME=$(aws ecs describe-capacity-providers --cluster {{
 ```
 
 ```bash
-export SUBNET_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.subnets[0]" --output text)
-export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACITY_PROVIDER_NAME --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.securityGroups[0]" --output text)
+export SUBNET_ID=$(aws ecs describe-capacity-providers --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[?managedInstancesProvider] | [0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.subnets[0]" --output text)
+export SG_ID=$(aws ecs describe-capacity-providers --cluster {{CLUSTER_NAME}} --region {{REGION}} --query "capacityProviders[?managedInstancesProvider] | [0].managedInstancesProvider.instanceLaunchTemplate.networkConfiguration.securityGroups[0]" --output text)
 ```
 
 </details>
@@ -974,7 +983,7 @@ export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACIT
 ### Step 2: Register the detection task definition
 
 - [ ] **Console:** Navigate to **Elastic Container Service** → **Task definitions** → **Create new task definition**
-  - Task definition family: `falcon-detection-test`
+  - Task definition family: `falcon-detection-test-mi`
   - Launch type: **Managed Instances**, Network mode: **awsvpc**, CPU: `0.25 vCPU`, Memory: `0.5 GB`
   - Container: name `detection`, image `quay.io/crowdstrike/detection-container`, Command: `echo Set a command override to pick a script; exit 1`
   - Click **Create**
@@ -983,7 +992,7 @@ export SG_ID=$(aws ecs describe-capacity-providers --capacity-providers $CAPACIT
 <summary>CLI equivalent</summary>
 
 ```bash
-aws ecs register-task-definition --region {{REGION}} --family falcon-detection-test \
+aws ecs register-task-definition --region {{REGION}} --family falcon-detection-test-mi \
   --requires-compatibilities MANAGED_INSTANCES --network-mode awsvpc --cpu 256 --memory 512 \
   --container-definitions '[{"name":"detection","image":"quay.io/crowdstrike/detection-container","essential":true,"command":["echo Set a command override to pick a script; exit 1"]}]'
 ```
@@ -1010,7 +1019,7 @@ Pick which attack to simulate. The table shows the script file for each, which i
 | Ransomware | `Impact_via_Data_Encrypted_for_Impact.sh` | `LinProcRansomware` | High | Kills the process |
 
 - [ ] **Console:** Open your cluster → **Tasks** → **Run new task**
-  - Task definition: `falcon-detection-test`
+  - Task definition: `falcon-detection-test-mi`
   - Compute options: **Capacity provider strategy** → your Managed Instances capacity provider
   - Networking: the subnet and security group from Step 1, **Public IP** off
   - Expand **Container overrides** → container `detection` → **Command override**: `bash /home/eval/bin/<script file from the table>`
@@ -1022,7 +1031,7 @@ Pick which attack to simulate. The table shows the script file for each, which i
 This uses the variables from Step 1's CLI equivalent. If you looked them up in the console, replace `$CAPACITY_PROVIDER_NAME`, `$SUBNET_ID` and `$SG_ID` with the values you noted.
 
 ```bash
-aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test \
+export DETECT_TASK=$(aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definition falcon-detection-test-mi \
   --capacity-provider-strategy capacityProvider=$CAPACITY_PROVIDER_NAME,weight=1 \
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Defense_Evasion_via_Rootkit.sh"]}]}' \ #@choice=detect:rootkit
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Execution_via_Command-Line_Interface.sh"]}]}' \ #@choice=detect:cli
@@ -1032,7 +1041,14 @@ aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definitio
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Command_Control_via_Remote_Access.sh"]}]}' \ #@choice=detect:revshell
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Impact_via_Data_Encrypted_for_Impact.sh"]}]}' \ #@choice=detect:ransom
   --overrides '{"containerOverrides":[{"name":"detection","command":["bash /home/eval/bin/Webserver_Suspicious_Terminal_Spawn.sh"]}]}' \ #@choice=detect:webshell
-  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=DISABLED}"
+  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SG_ID],assignPublicIp=DISABLED}" \
+  --query 'tasks[0].taskArn' --output text)
+```
+
+Check that the task ran:
+
+```bash
+aws ecs describe-tasks --cluster {{CLUSTER_NAME}} --region {{REGION}} --tasks $DETECT_TASK --query "tasks[0].[lastStatus,containers[0].exitCode,stoppedReason]" --output text
 ```
 
 </details>
@@ -1041,9 +1057,9 @@ aws ecs run-task --cluster {{CLUSTER_NAME}} --region {{REGION}} --task-definitio
 
 > **Heads-up:** Managed Instances tasks never get a public IP, so **Public IP** must stay off (the CLI rejects `assignPublicIp=ENABLED`). In a private subnet the task needs outbound internet (a NAT gateway) to pull the image from `quay.io`. Without one, copy `detection-container` into your ECR and use that image URI, with a task execution role that can pull from ECR.
 
-- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host. A detection takes about a minute to appear.
+- [ ] In the Falcon console, go to **Next-Gen SIEM** > **Monitor and investigate** > **Detections** and find the host (named like `ip-10-0-1-23.ec2.internal`; it also carries your `SENSOR_TAGS` grouping tag). A detection takes about a minute to appear.
 
-> **Look for:** The detection name from the table, on the instance that ran the task. The task itself finishes and stops within seconds; that is normal, and a killed script exits without finishing, which is the sensor working.
+> **Look for:** The detection name from the table, on the instance that ran the task. In the console the task's **Last status** reads `Stopped` within seconds; that is normal, and a killed script exits without finishing, which is the sensor working.
 
 > **Note:** Whether a script is only detected or also killed depends on the instance's prevention policy; the table assumes one that blocks. If a script shows no detection, wait a few minutes and run it again. An instance that has only just started may not report yet.
 
